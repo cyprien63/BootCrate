@@ -1,0 +1,58 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<Wix xmlns="http://schemas.microsoft.com/wix/2006/wi">
+  <Product Id="*"
+           Name="BootCrate"
+           Language="1036"
+           Version="$(var.Version)"
+           Manufacturer="$(var.Manufacturer)"
+           UpgradeCode="6B2F7B2E-9C1A-4C6B-9E42-4B0D6D7A1F53">
+
+    <Package InstallerVersion="500"
+             Compressed="yes"
+             InstallScope="perMachine"
+             Platform="x64"
+             Description="Native provisioning and offline restore tool" />
+
+    <MajorUpgrade AllowSameVersionUpgrades="yes"
+                  DowngradeErrorMessage="Une version plus récente de BootCrate est déjà installée." />
+    <MediaTemplate EmbedCab="yes" />
+
+    <Icon Id="BootCrateIcon" SourceFile="$(var.SourceDir)\bootcrate.exe" />
+    <Property Id="ARPPRODUCTICON" Value="BootCrateIcon" />
+    <Property Id="ARPHELPLINK" Value="https://github.com/cyprien63/BootCrate" />
+    <Property Id="ARPNOMODIFY" Value="1" />
+
+    <Directory Id="TARGETDIR" Name="SourceDir">
+      <Directory Id="ProgramFiles64Folder">
+        <Directory Id="INSTALLDIR" Name="BootCrate" />
+      </Directory>
+      <Directory Id="ProgramMenuFolder">
+        <Directory Id="ProgramMenuDir" Name="BootCrate" />
+      </Directory>
+    </Directory>
+
+    <DirectoryRef Id="INSTALLDIR">
+      <Component Id="ApplicationShortcut" Guid="C1E7A0B9-3F2D-4E62-9A4B-7D2C6D1E8F44">
+        <Shortcut Id="StartMenuShortcut"
+                  Directory="ProgramMenuDir"
+                  Name="BootCrate"
+                  Description="Provisioning et restauration hors ligne"
+                  Target="[INSTALLDIR]bootcrate.exe"
+                  WorkingDirectory="INSTALLDIR"
+                  Icon="BootCrateIcon" />
+        <RemoveFolder Id="RemoveProgramMenuDir" Directory="ProgramMenuDir" On="uninstall" />
+        <RegistryValue Root="HKLM"
+                       Key="Software\BootCrate"
+                       Name="installed"
+                       Type="integer"
+                       Value="1"
+                       KeyPath="yes" />
+      </Component>
+    </DirectoryRef>
+
+    <Feature Id="MainFeature" Title="BootCrate" Level="1">
+      <ComponentGroupRef Id="ProductComponents" />
+      <ComponentRef Id="ApplicationShortcut" />
+    </Feature>
+  </Product>
+</Wix>

@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=BootCrate
+GenericName=Machine provisioning
+Comment=Sauvegarder et restaurer une configuration Windows/Linux complète
+Exec=bootcrate
+Icon=bootcrate
+Terminal=false
+Categories=System;
+Keywords=backup;restore;provisioning;offline;winget;apt;
+StartupWMClass=bootcrate

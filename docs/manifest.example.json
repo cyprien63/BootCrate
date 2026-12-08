@@ -1,0 +1,116 @@
+{
+  "schema": 1,
+  "generator": {
+    "name": "BootCrate",
+    "version": "0.1.0",
+    "url": "https://github.com/cyprien63/BootCrate"
+  },
+  "created_at": 1767225600,
+  "mode": "offline",
+  "profile": {
+    "id": "profile-1767225600000",
+    "name": "Poste de dev Windows",
+    "description": "Exemple de profil multi-plateforme.",
+    "os": "windows",
+    "created_at": 1767225600,
+    "updated_at": 1767225600,
+    "actions": [
+      {
+        "kind": "winget",
+        "enabled": true,
+        "elevated": false,
+        "note": "Éditeur et terminal",
+        "package": "Microsoft.VisualStudioCode",
+        "source": "winget",
+        "extra_args": []
+      },
+      {
+        "kind": "npm",
+        "enabled": true,
+        "elevated": false,
+        "note": "",
+        "packages": ["pnpm", "typescript"],
+        "global": true,
+        "extra_args": []
+      },
+      {
+        "kind": "installer",
+        "enabled": true,
+        "elevated": true,
+        "note": "Installateur silencieux embarqué",
+        "format": "msi",
+        "source": {
+          "type": "bundled",
+          "path": "packages/tool-1.2.3.msi"
+        },
+        "silent_args": ["/qn", "/norestart"]
+      },
+      {
+        "kind": "wallpaper",
+        "enabled": true,
+        "elevated": false,
+        "note": "",
+        "source": {
+          "type": "bundled",
+          "path": "assets/wallpaper.png"
+        }
+      },
+      {
+        "kind": "file_copy",
+        "enabled": true,
+        "elevated": false,
+        "note": "Configuration VS Code",
+        "source": {
+          "type": "bundled",
+          "path": "assets/settings.json"
+        },
+        "destination": "~/AppData/Roaming/Code/User/settings.json",
+        "overwrite": true,
+        "make_executable": false
+      },
+      {
+        "kind": "command",
+        "enabled": true,
+        "elevated": false,
+        "note": "Commande post-installation",
+        "program": "powershell",
+        "args": ["-NoProfile", "-Command", "Write-Host 'Profil appliqué'"],
+        "cwd": ""
+      }
+    ]
+  },
+  "machine": {
+    "hostname": "workstation",
+    "os": "windows",
+    "os_version": "Windows 11 Pro",
+    "arch": "x86_64"
+  },
+  "packages": [
+    {
+      "path": "packages/tool-1.2.3.msi",
+      "kind": "package",
+      "size": 48234496,
+      "sha256": "4f1c…",
+      "source_url": "https://example.com/tool-1.2.3.msi",
+      "original_name": "tool-1.2.3.msi"
+    }
+  ],
+  "assets": [
+    {
+      "path": "assets/wallpaper.png",
+      "kind": "asset",
+      "size": 1048576,
+      "sha256": "9ab0…",
+      "source_url": "",
+      "original_name": "wallpaper.png"
+    },
+    {
+      "path": "assets/settings.json",
+      "kind": "asset",
+      "size": 2048,
+      "sha256": "77ea…",
+      "source_url": "",
+      "original_name": "settings.json"
+    }
+  ]
+}

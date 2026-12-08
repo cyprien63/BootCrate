@@ -1,0 +1,23 @@
+# Build output
+/target
+/dist
+/packaging/linux/AppDir
+/packaging/linux/appimagetool
+/packaging/linux/*.AppImage
+/packaging/windows/Harvested.wxs
+/*.bcrate
+/*.tar.zst
+*.partial
+*.part
+
+# OS / editor noise
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/
+*.swp
+*~
+
+# Local archives and secrets
+.env
+*.pem

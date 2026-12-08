@@ -1,0 +1,181 @@
+name: Release
+
+on:
+  push:
+    branches:
+      - "**"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  detect:
+    name: Detect "upgrade" commit
+    runs-on: ubuntu-latest
+    outputs:
+      build: ${{ steps.check.outputs.build }}
+      version: ${{ steps.version.outputs.version }}
+      tag: ${{ steps.version.outputs.tag }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Check commit messages
+        id: check
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            echo "Déclenchement manuel : build forcé."
+            echo "build=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          before="${{ github.event.before }}"
+          after="${{ github.event.after }}"
+          messages="$(mktemp)"
+          if [ -n "$before" ] && [ "$before" != "0000000000000000000000000000000000000000" ]; then
+            git log "$before..$after" --pretty=%B > "$messages" 2>/dev/null || git log -1 --pretty=%B > "$messages"
+          else
+            git log -1 --pretty=%B > "$messages"
+          fi
+          echo "--- messages ---"
+          cat "$messages"
+          if grep -Eiq 'upgrade' "$messages"; then
+            echo "build=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "build=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Read version and build tag
+        id: version
+        shell: bash
+        run: |
+          set -euo pipefail
+          version="$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n1)"
+          version="${version:-0.1.0}"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "tag=v${version}-build.${GITHUB_RUN_NUMBER}" >> "$GITHUB_OUTPUT"
+
+  linux:
+    name: Build Linux artifacts
+    needs: detect
+    if: needs.detect.outputs.build == 'true'
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install system dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential pkg-config curl file dpkg-dev \
+            libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev \
+            libxkbcommon-dev libwayland-dev libssl-dev libgl1-mesa-dev
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: linux-release
+
+      - name: Build release binary
+        run: cargo build --release --locked
+
+      - name: Package .deb, AppImage and tarball
+        run: bash packaging/linux/package.sh
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: linux-artifacts
+          path: |
+            dist/*.deb
+            dist/*.AppImage
+            dist/*.tar.gz
+          if-no-files-found: error
+
+  windows:
+    name: Build Windows artifacts
+    needs: detect
+    if: needs.detect.outputs.build == 'true'
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: windows-release
+
+      - name: Build release binary
+        run: cargo build --release --locked
+
+      - name: Build portable folder and zip
+        id: portable
+        shell: pwsh
+        run: |
+          ./packaging/windows/build-portable.ps1 -Version "${{ needs.detect.outputs.version }}"
+          $portable = (Get-Content ./dist/portable-path.txt -Raw).Trim()
+          if ([string]::IsNullOrWhiteSpace($portable)) {
+            throw "dist/portable-path.txt est vide"
+          }
+          if (-not (Test-Path $portable)) {
+            throw "Dossier portable introuvable: $portable"
+          }
+          "path=$portable" >> $env:GITHUB_OUTPUT
+
+      - name: Install WiX Toolset v3
+        shell: pwsh
+        run: choco install wixtoolset --no-progress -y
+
+      - name: Build MSI
+        shell: pwsh
+        run: |
+          ./packaging/windows/build-msi.ps1 `
+            -PortableDir "${{ steps.portable.outputs.path }}" `
+            -Version "${{ needs.detect.outputs.version }}"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows-artifacts
+          path: |
+            dist/*.zip
+            dist/*.msi
+          if-no-files-found: error
+
+  release:
+    name: Publish GitHub release
+    needs: [detect, linux, windows]
+    if: needs.detect.outputs.build == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+          merge-multiple: true
+
+      - name: List collected artifacts
+        run: ls -lhR artifacts
+
+      - uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ needs.detect.outputs.tag }}
+          name: BootCrate ${{ needs.detect.outputs.version }} (build ${{ github.run_number }})
+          body: |
+            Automated build triggered by an `upgrade` commit.
+
+            * Commit: `${{ github.sha }}`
+            * Version: `${{ needs.detect.outputs.version }}`
+            * Run: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+
+            Artifacts: Linux `.deb`, AppImage and tarball; Windows portable zip and MSI.
+          files: artifacts/**
+          generate_release_notes: true
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
