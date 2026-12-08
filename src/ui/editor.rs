@@ -724,6 +724,23 @@ fn profile_card(app: &mut App, ui: &mut Ui) {
                             );
                         });
                         ui.end_row();
+
+                        ui.label(field_label("Fichier local"));
+                        ui.horizontal(|ui| {
+                            let file_path = crate::store::profile_file_path(profile);
+                            ui.label(
+                                RichText::new(file_path.to_string_lossy().as_ref())
+                                    .font(theme::mono(10.5))
+                                    .color(theme::MUTED),
+                            );
+                            if ui
+                                .add(theme::secondary_button("Ouvrir le dossier"))
+                                .clicked()
+                            {
+                                let _ = crate::core::util::open_in_file_manager(&file_path, true);
+                            }
+                        });
+                        ui.end_row();
                     });
             }
             if changed {

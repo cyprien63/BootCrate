@@ -1,6 +1,6 @@
-//! Local persistence: profiles as JSON, UI settings as TOML, stored in the
-//! platform configuration directory (`~/.config/BootCrate` on Linux,
-//! `%APPDATA%\BootCrate` on Windows).
+//! Local persistence: each profile is saved as its own JSON file inside
+//! `BootCrate/profiles/` (`%APPDATA%\BootCrate\profiles\` on Windows,
+//! `~/.config/BootCrate/profiles/` on Linux), alongside `settings.toml`.
 
 use crate::model::{Action, ActionKind, OsTarget, Profile};
 use anyhow::{Context, Result};
@@ -112,30 +112,72 @@ pub fn config_dir() -> PathBuf {
         .join("BootCrate")
 }
 
-pub fn profiles_path() -> PathBuf {
-    config_dir().join("profiles.json")
+pub fn profiles_dir() -> PathBuf {
+    config_dir().join("profiles")
 }
 
-pub fn settings_path() -> PathBuf {
-    config_dir().join("settings.toml")
+/// Stable, filesystem-safe filename for a profile inside `profiles/`.
+pub fn profile_filename(profile: &Profile) -> String {
+    let slug = crate::model::slugify(&profile.name);
+    let base = if slug.is_empty() {
+        crate::model::slugify(&profile.id)
+    } else {
+        slug
+    };
+    let base = if base.is_empty() {
+        "profile".to_string()
+    } else {
+        base
+    };
+    format!("{base}.json")
+}
+
+pub fn profile_file_path(profile: &Profile) -> PathBuf {
+    profiles_dir().join(profile_filename(profile))
 }
 
 pub fn load() -> Result<StoreFile> {
-    let mut store = if profiles_path().is_file() {
-        let bytes = std::fs::read(profiles_path())
-            .with_context(|| format!("lecture de {}", profiles_path().display()))?;
-        let mut parsed: StoreFile = serde_json::from_slice(&bytes)
-            .with_context(|| format!("profiles.json invalide ({})", profiles_path().display()))?;
-        if let Ok(settings_bytes) = std::fs::read(settings_path()) {
-            match toml::from_str::<AppSettings>(&String::from_utf8_lossy(&settings_bytes)) {
-                Ok(settings) => parsed.settings = settings,
-                Err(_) => { /* keep defaults if settings.toml is corrupt */ }
-            }
+    load_from(&config_dir())
+}
+
+pub fn save(store: &StoreFile) -> Result<()> {
+    save_to(store, &config_dir())
+}
+
+fn load_from(base_dir: &Path) -> Result<StoreFile> {
+    let dir = base_dir.join("profiles");
+    let legacy_path = base_dir.join("profiles.json");
+    let settings_file = base_dir.join("settings.toml");
+
+    let mut profiles = load_profile_dir(&dir)?;
+    let mut store = if !profiles.is_empty() {
+        StoreFile {
+            schema: STORE_SCHEMA,
+            profiles,
+            settings: AppSettings::default(),
+        }
+    } else if legacy_path.is_file() {
+        let bytes = std::fs::read(&legacy_path)
+            .with_context(|| format!("lecture de {}", legacy_path.display()))?;
+        let parsed: StoreFile = serde_json::from_slice(&bytes)
+            .with_context(|| format!("profiles.json invalide ({})", legacy_path.display()))?;
+        profiles = parsed.profiles.clone();
+        if !profiles.is_empty() {
+            let _ = save_profiles_to_dir(&profiles, &dir);
         }
         parsed
     } else {
         StoreFile::default()
     };
+
+    if let Ok(settings_bytes) = std::fs::read(&settings_file) {
+        if let Ok(settings) =
+            toml::from_str::<AppSettings>(&String::from_utf8_lossy(&settings_bytes))
+        {
+            store.settings = settings;
+        }
+    }
+
     if store.profiles.is_empty() {
         store.profiles.push(default_profile());
     }
@@ -145,14 +187,67 @@ pub fn load() -> Result<StoreFile> {
     Ok(store)
 }
 
-pub fn save(store: &StoreFile) -> Result<()> {
-    std::fs::create_dir_all(config_dir())
-        .with_context(|| format!("création de {}", config_dir().display()))?;
-    let json = serde_json::to_vec_pretty(store).context("sérialisation des profils")?;
-    write_atomic(&profiles_path(), &json)?;
+fn load_profile_dir(dir: &Path) -> Result<Vec<Profile>> {
+    if !dir.is_dir() {
+        return Ok(Vec::new());
+    }
+    let mut entries: Vec<PathBuf> = std::fs::read_dir(dir)
+        .with_context(|| format!("lecture de {}", dir.display()))?
+        .filter_map(|entry| entry.ok().map(|e| e.path()))
+        .filter(|path| path.is_file() && path.extension().and_then(|s| s.to_str()) == Some("json"))
+        .collect();
+    entries.sort();
+
+    let mut profiles = Vec::new();
+    for path in entries {
+        let bytes =
+            std::fs::read(&path).with_context(|| format!("lecture de {}", path.display()))?;
+        if let Ok(profile) = serde_json::from_slice::<Profile>(&bytes) {
+            profiles.push(profile);
+        }
+    }
+    Ok(profiles)
+}
+
+fn save_to(store: &StoreFile, base_dir: &Path) -> Result<()> {
+    std::fs::create_dir_all(base_dir)
+        .with_context(|| format!("création de {}", base_dir.display()))?;
+    save_profiles_to_dir(&store.profiles, &base_dir.join("profiles"))?;
     let toml_text =
         toml::to_string_pretty(&store.settings).context("sérialisation des réglages")?;
-    write_atomic(&settings_path(), toml_text.as_bytes())?;
+    write_atomic(&base_dir.join("settings.toml"), toml_text.as_bytes())?;
+    Ok(())
+}
+
+fn save_profiles_to_dir(profiles: &[Profile], dir: &Path) -> Result<()> {
+    std::fs::create_dir_all(dir).with_context(|| format!("création de {}", dir.display()))?;
+
+    let mut used = std::collections::HashSet::new();
+    for profile in profiles {
+        let mut name = profile_filename(profile);
+        if !used.insert(name.clone()) {
+            let stem = name.trim_end_matches(".json");
+            let suffix = crate::model::slugify(&profile.id);
+            name = format!("{stem}-{suffix}.json");
+            used.insert(name.clone());
+        }
+        let json = serde_json::to_vec_pretty(profile)
+            .with_context(|| format!("sérialisation du profil {}", profile.name))?;
+        write_atomic(&dir.join(name), &json)?;
+    }
+
+    if let Ok(entries) = std::fs::read_dir(dir) {
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.is_file() && path.extension().and_then(|s| s.to_str()) == Some("json") {
+                if let Some(fname) = path.file_name().and_then(|s| s.to_str()) {
+                    if !used.contains(fname) {
+                        let _ = std::fs::remove_file(&path);
+                    }
+                }
+            }
+        }
+    }
     Ok(())
 }
 
@@ -184,5 +279,47 @@ mod tests {
         let back: AppSettings = toml::from_str(&text).unwrap();
         assert_eq!(back.github_branch, "main");
         assert_eq!(back.compression_level, 12);
+    }
+
+    #[test]
+    fn saves_and_loads_each_profile_separately() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut store = StoreFile::default();
+        store.profiles.push(Profile::new("Serveur Linux"));
+
+        save_to(&store, tmp.path()).unwrap();
+        assert!(tmp
+            .path()
+            .join("profiles/mon-setup-dev-windows.json")
+            .is_file());
+        assert!(tmp.path().join("profiles/serveur-linux.json").is_file());
+        assert!(tmp.path().join("settings.toml").is_file());
+
+        // Removing a profile removes its individual JSON file on save.
+        store.profiles.pop();
+        save_to(&store, tmp.path()).unwrap();
+        assert!(!tmp.path().join("profiles/serveur-linux.json").exists());
+
+        let loaded = load_from(tmp.path()).unwrap();
+        assert_eq!(loaded.profiles.len(), 1);
+        assert_eq!(loaded.profiles[0].name, "Mon Setup Dev Windows");
+    }
+
+    #[test]
+    fn migrates_legacy_profiles_json() {
+        let tmp = tempfile::tempdir().unwrap();
+        let legacy = StoreFile::default();
+        std::fs::write(
+            tmp.path().join("profiles.json"),
+            serde_json::to_vec_pretty(&legacy).unwrap(),
+        )
+        .unwrap();
+
+        let loaded = load_from(tmp.path()).unwrap();
+        assert_eq!(loaded.profiles.len(), 1);
+        assert!(tmp
+            .path()
+            .join("profiles/mon-setup-dev-windows.json")
+            .is_file());
     }
 }

@@ -282,7 +282,7 @@ impl App {
             message: format!(
                 "BootCrate {} prêt — profils: {}",
                 env!("CARGO_PKG_VERSION"),
-                store::profiles_path().display()
+                store::profiles_dir().display()
             ),
         });
         Self {
@@ -880,6 +880,12 @@ impl eframe::App for App {
         ui::show(self, ctx);
         if self.job.is_some() {
             ctx.request_repaint_after(Duration::from_millis(100));
+        }
+    }
+
+    fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+        if self.dirty {
+            let _ = store::save(&self.store);
         }
     }
 }
