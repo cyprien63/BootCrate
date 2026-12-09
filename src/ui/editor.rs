@@ -544,8 +544,8 @@ pub fn display_name(action: &Action) -> String {
                 first.to_string()
             }
         }
-        Action::Installer(a) => fallback(&basename(&a.source.describe()), "Installateur"),
-        Action::AppImage(a) => fallback(&basename(&a.source.describe()), "AppImage"),
+        Action::Installer(a) => source_label(&a.source, "Installateur"),
+        Action::AppImage(a) => source_label(&a.source, "AppImage"),
         Action::FileCopy(a) => {
             if a.destination.trim().is_empty() {
                 fallback(&a.source.describe(), "Dotfile")
@@ -553,7 +553,7 @@ pub fn display_name(action: &Action) -> String {
                 a.destination.clone()
             }
         }
-        Action::Wallpaper(a) => fallback(&basename(&a.source.describe()), "Fond d'écran"),
+        Action::Wallpaper(a) => source_label(&a.source, "Fond d'écran"),
         Action::Theme(a) => fallback(&a.name, "Thème & apparence"),
         Action::Command(a) => {
             if a.program.trim().is_empty() {
@@ -566,6 +566,21 @@ pub fn display_name(action: &Action) -> String {
         }
     };
     widgets::truncate(&raw, 64)
+}
+
+fn source_label(source: &crate::model::ArtifactSource, empty: &str) -> String {
+    match source {
+        crate::model::ArtifactSource::Github { repo, asset } => {
+            if !asset.trim().is_empty() {
+                asset.trim().to_string()
+            } else if !repo.trim().is_empty() {
+                format!("GitHub · {}", repo.trim())
+            } else {
+                empty.to_string()
+            }
+        }
+        _ => fallback(&basename(&source.describe()), empty),
+    }
 }
 
 fn fallback(value: &str, fallback: &str) -> String {
@@ -903,7 +918,13 @@ fn script_fields(ui: &mut Ui, index: usize, a: &mut ScriptAction) {
                 .desired_width(f32::INFINITY),
         );
     });
-    widgets::source_editor(ui, &format!("script_src_{index}"), &mut a.source, true);
+    widgets::source_editor(
+        ui,
+        &format!("script_src_{index}"),
+        &mut a.source,
+        true,
+        &[a.shell.extension()],
+    );
     widgets::edit_string_list(
         ui,
         &format!("script_args_{index}"),
@@ -926,7 +947,13 @@ fn installer_fields(ui: &mut Ui, index: usize, a: &mut InstallerAction) {
                 }
             });
     });
-    widgets::source_editor(ui, &format!("installer_src_{index}"), &mut a.source, false);
+    widgets::source_editor(
+        ui,
+        &format!("installer_src_{index}"),
+        &mut a.source,
+        false,
+        a.format.extensions(),
+    );
     widgets::edit_string_list(
         ui,
         &format!("installer_args_{index}"),
@@ -938,7 +965,13 @@ fn installer_fields(ui: &mut Ui, index: usize, a: &mut InstallerAction) {
 }
 
 fn appimage_fields(ui: &mut Ui, index: usize, a: &mut AppImageAction) {
-    widgets::source_editor(ui, &format!("appimage_src_{index}"), &mut a.source, false);
+    widgets::source_editor(
+        ui,
+        &format!("appimage_src_{index}"),
+        &mut a.source,
+        false,
+        &["appimage"],
+    );
     grid(ui, &format!("appimage_{index}"), |ui| {
         label(ui, "Dossier d'installation");
         ui.add(
@@ -966,7 +999,7 @@ fn appimage_fields(ui: &mut Ui, index: usize, a: &mut AppImageAction) {
 }
 
 fn filecopy_fields(ui: &mut Ui, index: usize, a: &mut FileCopyAction) {
-    widgets::source_editor(ui, &format!("copy_src_{index}"), &mut a.source, false);
+    widgets::source_editor(ui, &format!("copy_src_{index}"), &mut a.source, false, &[]);
     ui.horizontal(|ui| {
         label(ui, "Destination");
         ui.add(
@@ -982,7 +1015,13 @@ fn filecopy_fields(ui: &mut Ui, index: usize, a: &mut FileCopyAction) {
 }
 
 fn wallpaper_fields(ui: &mut Ui, index: usize, a: &mut WallpaperAction) {
-    widgets::source_editor(ui, &format!("wall_src_{index}"), &mut a.source, false);
+    widgets::source_editor(
+        ui,
+        &format!("wall_src_{index}"),
+        &mut a.source,
+        false,
+        &["png", "jpg", "jpeg", "webp"],
+    );
     ui.horizontal(|ui| {
         label(ui, "Mise à l'échelle");
         egui::ComboBox::from_id_salt(("wall_fit", index))

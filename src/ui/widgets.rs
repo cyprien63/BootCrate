@@ -855,6 +855,7 @@ pub fn offline_ready(action: &Action) -> bool {
         None => true,
         Some(ArtifactSource::None) => true,
         Some(ArtifactSource::Url { .. }) => false,
+        Some(ArtifactSource::Github { .. }) => false,
         Some(ArtifactSource::Bundled { path }) => !path.trim().is_empty(),
         Some(ArtifactSource::Local { path }) => {
             !path.trim().is_empty() && crate::core::util::expand_home(path).exists()
@@ -1098,44 +1099,88 @@ pub fn edit_string_list(
     });
 }
 
-pub fn source_editor(ui: &mut Ui, id: &str, source: &mut ArtifactSource, allow_none: bool) {
+/// Open the native file picker and return the chosen path.
+///
+/// `extensions` is used to filter the dialog (`.exe`, `.msi`, `.deb`, …).
+pub fn pick_file(extensions: &[&str]) -> Option<String> {
+    let mut dialog = rfd::FileDialog::new();
+    if !extensions.is_empty() {
+        let filters: Vec<&str> = extensions.to_vec();
+        dialog = dialog.add_filter(format!("Fichiers .{}", extensions.join(" / .")), &filters);
+    }
+    dialog
+        .pick_file()
+        .map(|path| path.to_string_lossy().to_string())
+}
+
+/// Source picker shared by every action that carries an `ArtifactSource`.
+///
+/// `extensions` drives the automatic GitHub-release asset selection: for an
+/// installer they are the format extensions (`.exe`, `.msi`, …), for an
+/// AppImage it is `appimage`, and an empty list means "first asset".
+pub fn source_editor(
+    ui: &mut Ui,
+    id: &str,
+    source: &mut ArtifactSource,
+    allow_none: bool,
+    extensions: &[&str],
+) {
     ui.push_id(id, |ui| {
         #[derive(Clone, Copy, PartialEq, Eq)]
         enum Kind {
             None,
             Url,
             Local,
+            Github,
             Bundled,
         }
         let current = match source {
             ArtifactSource::None => Kind::None,
             ArtifactSource::Url { .. } => Kind::Url,
             ArtifactSource::Local { .. } => Kind::Local,
+            ArtifactSource::Github { .. } => Kind::Github,
             ArtifactSource::Bundled { .. } => Kind::Bundled,
         };
         let mut kind = current;
-        ui.horizontal(|ui| {
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing.x = 6.0;
             ui.label(
                 RichText::new("Source")
                     .font(theme::small_font())
                     .color(theme::MUTED),
             );
-            egui::ComboBox::from_id_salt("source_kind")
-                .selected_text(match kind {
-                    Kind::None => "Aucune",
-                    Kind::Url => "URL distante",
-                    Kind::Local => "Fichier local",
-                    Kind::Bundled => "Fichier archivé",
-                })
-                .width(180.0)
-                .show_ui(ui, |ui| {
-                    if allow_none {
-                        ui.selectable_value(&mut kind, Kind::None, "Aucune (inline)");
-                    }
-                    ui.selectable_value(&mut kind, Kind::Url, "URL distante");
-                    ui.selectable_value(&mut kind, Kind::Local, "Fichier local");
-                    ui.selectable_value(&mut kind, Kind::Bundled, "Fichier archivé");
-                });
+            let mut source_button = |ui: &mut Ui, value: Kind, label: &str, tip: &str| {
+                let response = ui.add(
+                    theme::secondary_button(label)
+                        .selected(kind == value)
+                        .min_size(Vec2::new(0.0, 26.0)),
+                );
+                if response.clicked() {
+                    kind = value;
+                }
+                response.on_hover_text(tip);
+            };
+            if allow_none {
+                source_button(
+                    ui,
+                    Kind::None,
+                    "Aucune",
+                    "Contenu écrit directement dans le profil",
+                );
+            }
+            source_button(
+                ui,
+                Kind::Local,
+                "Fichier importé",
+                "Ouvre l'explorateur de fichiers",
+            );
+            source_button(ui, Kind::Url, "URL", "Coller un lien de téléchargement");
+            source_button(
+                ui,
+                Kind::Github,
+                "GitHub",
+                "Dernière release d'un dépôt GitHub",
+            );
         });
         if kind != current {
             *source = match kind {
@@ -1146,10 +1191,27 @@ pub fn source_editor(ui: &mut Ui, id: &str, source: &mut ArtifactSource, allow_n
                 Kind::Local => ArtifactSource::Local {
                     path: source.local_path().unwrap_or("").to_string(),
                 },
+                Kind::Github => {
+                    let (repo, asset) = source.github().unwrap_or(("", ""));
+                    ArtifactSource::Github {
+                        repo: repo.to_string(),
+                        asset: asset.to_string(),
+                    }
+                }
                 Kind::Bundled => ArtifactSource::Bundled {
                     path: source.bundled_path().unwrap_or("").to_string(),
                 },
             };
+            // Choosing "local file" opens the file explorer right away.
+            if kind == Kind::Local {
+                if let ArtifactSource::Local { path } = source {
+                    if path.trim().is_empty() {
+                        if let Some(file) = pick_file(extensions) {
+                            *path = file;
+                        }
+                    }
+                }
+            }
         }
         match source {
             ArtifactSource::None => {}
@@ -1165,14 +1227,58 @@ pub fn source_editor(ui: &mut Ui, id: &str, source: &mut ArtifactSource, allow_n
                 );
             }
             ArtifactSource::Local { path } => {
-                ui.add(
-                    TextEdit::singleline(path)
-                        .desired_width(f32::INFINITY)
-                        .hint_text("~/Téléchargements/fichier.deb"),
-                );
+                let has_file = !path.trim().is_empty();
+                let name = std::path::Path::new(path)
+                    .file_name()
+                    .map(|name| name.to_string_lossy().to_string())
+                    .unwrap_or_default();
+                let label = if has_file {
+                    format!("Changer de fichier…  ({name})")
+                } else {
+                    "Choisir un fichier…".to_string()
+                };
+                ui.horizontal(|ui| {
+                    if ui
+                        .add(egui::Button::new(label).min_size(Vec2::new(240.0, 30.0)))
+                        .clicked()
+                    {
+                        if let Some(file) = pick_file(extensions) {
+                            *path = file;
+                        }
+                    }
+                    if has_file && ui.small_button("Effacer").clicked() {
+                        path.clear();
+                    }
+                });
+                if has_file {
+                    hint(ui, path);
+                }
                 hint(
                     ui,
-                    "Chemin local. En mode autonome, le fichier est copié dans l'archive.",
+                    "Clique sur le bouton pour choisir le fichier sur ton disque.",
+                );
+            }
+            ArtifactSource::Github { repo, asset: _ } => {
+                ui.add(
+                    TextEdit::singleline(repo)
+                        .desired_width(f32::INFINITY)
+                        .hint_text("https://github.com/owner/repo"),
+                );
+                let suffix = if extensions.is_empty() {
+                    "le premier asset de la release".to_string()
+                } else {
+                    format!("le dernier asset .{}", extensions.join(" / ."))
+                };
+                hint(
+                    ui,
+                    "Colle le lien du dépôt (ou du fichier) GitHub : BootCrate \
+                     télécharge automatiquement le dernier asset publié.",
+                );
+                hint(ui, &format!("Sélection automatique = {suffix}."));
+                hint(
+                    ui,
+                    "La release est résolue au moment de l'installation ou de \
+                     l'export hors ligne.",
                 );
             }
             ArtifactSource::Bundled { path } => {

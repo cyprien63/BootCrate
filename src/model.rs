@@ -108,6 +108,18 @@ pub enum ArtifactSource {
     Url { url: String },
     /// Absolute or `~`-relative path on the machine running BootCrate.
     Local { path: String },
+    /// Asset from the latest GitHub release of `repo`.
+    ///
+    /// `repo` accepts `owner/repo` or any GitHub URL pointing at the repository
+    /// (for example `https://github.com/owner/repo/releases`). `asset` is an
+    /// optional asset name, glob (`*linux*`) or substring; when empty, the
+    /// newest asset matching the action format is picked automatically.
+    Github {
+        #[serde(default)]
+        repo: String,
+        #[serde(default)]
+        asset: String,
+    },
     /// Path relative to the archive root (`assets/...` or `packages/...`).
     Bundled { path: String },
 }
@@ -138,11 +150,26 @@ impl ArtifactSource {
         }
     }
 
+    /// `(repo, asset)` when this source points at a GitHub release.
+    pub fn github(&self) -> Option<(&str, &str)> {
+        match self {
+            ArtifactSource::Github { repo, asset } => Some((repo, asset)),
+            _ => None,
+        }
+    }
+
     pub fn describe(&self) -> String {
         match self {
             ArtifactSource::None => "aucun fichier".to_string(),
             ArtifactSource::Url { url } => url.clone(),
             ArtifactSource::Local { path } => format!("local: {path}"),
+            ArtifactSource::Github { repo, asset } => {
+                if asset.trim().is_empty() {
+                    format!("github: {repo} (dernière release)")
+                } else {
+                    format!("github: {repo} · {asset}")
+                }
+            }
             ArtifactSource::Bundled { path } => format!("archivé: {path}"),
         }
     }
@@ -192,6 +219,17 @@ impl InstallerFormat {
             InstallerFormat::Deb => "Debian .deb",
             InstallerFormat::Rpm => "RedHat .rpm",
             InstallerFormat::Other => "Autre",
+        }
+    }
+
+    /// Extensions used to auto-select an asset in a GitHub release.
+    pub fn extensions(self) -> &'static [&'static str] {
+        match self {
+            InstallerFormat::Exe => &["exe"],
+            InstallerFormat::Msi => &["msi"],
+            InstallerFormat::Deb => &["deb"],
+            InstallerFormat::Rpm => &["rpm"],
+            InstallerFormat::Other => &[],
         }
     }
 }
@@ -530,12 +568,16 @@ impl Action {
                 } else {
                     InstallerFormat::Deb
                 },
-                source: ArtifactSource::Url { url: String::new() },
+                source: ArtifactSource::Local {
+                    path: String::new(),
+                },
                 silent_args: Vec::new(),
             }),
             ActionKind::AppImage => Action::AppImage(AppImageAction {
                 options: ActionOptions::default(),
-                source: ArtifactSource::Url { url: String::new() },
+                source: ArtifactSource::Local {
+                    path: String::new(),
+                },
                 install_dir: default_appimage_dir(),
                 create_desktop_entry: true,
                 desktop_name: String::new(),
@@ -639,6 +681,24 @@ impl Action {
             Action::FileCopy(a) => Some(&mut a.source),
             Action::Wallpaper(a) => Some(&mut a.source),
             _ => None,
+        }
+    }
+
+    /// File extensions used to auto-pick an asset from a GitHub release.
+    /// Empty means "no preference, use the first asset".
+    pub fn asset_hint(&self) -> &'static [&'static str] {
+        match self {
+            Action::Installer(a) => a.format.extensions(),
+            Action::AppImage(_) => &["appimage"],
+            Action::Script(a) => match a.shell {
+                Shell::Bash | Shell::Sh => &["sh"],
+                Shell::Zsh => &["zsh"],
+                Shell::PowerShell => &["ps1"],
+                Shell::Batch => &["bat"],
+                Shell::Python => &["py"],
+            },
+            Action::Wallpaper(_) => &["png", "jpg", "jpeg", "webp"],
+            _ => &[],
         }
     }
 
@@ -795,6 +855,7 @@ impl Profile {
             .filter(|a| a.options().enabled)
             .filter(|a| match a.source() {
                 Some(ArtifactSource::Url { url }) => !url.trim().is_empty(),
+                Some(ArtifactSource::Github { repo, .. }) => !repo.trim().is_empty(),
                 _ => false,
             })
             .count()
@@ -998,6 +1059,38 @@ mod tests {
             .actions
             .iter()
             .any(|action| matches!(action.source(), Some(ArtifactSource::Bundled { .. }))));
+    }
+
+    #[test]
+    fn github_source_roundtrip() {
+        let json = r#"{
+            "kind": "installer",
+            "format": "msi",
+            "silent_args": [],
+            "source": {"type": "github", "repo": "owner/repo", "asset": "tool-*.msi"}
+        }"#;
+        let action: Action = serde_json::from_str(json).unwrap();
+        assert_eq!(
+            action.source().and_then(|source| source.github()),
+            Some(("owner/repo", "tool-*.msi"))
+        );
+        assert_eq!(action.asset_hint(), &["msi"]);
+        let back = serde_json::to_string(&action).unwrap();
+        assert!(back.contains("\"type\":\"github\""));
+    }
+
+    #[test]
+    fn github_source_accepts_missing_asset() {
+        let json = r#"{
+            "kind": "app_image",
+            "source": {"type": "github", "repo": "owner/repo"}
+        }"#;
+        let action: Action = serde_json::from_str(json).unwrap();
+        assert_eq!(
+            action.source().and_then(|source| source.github()),
+            Some(("owner/repo", ""))
+        );
+        assert_eq!(action.asset_hint(), &["appimage"]);
     }
 
     #[test]

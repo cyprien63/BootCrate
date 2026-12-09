@@ -3,6 +3,8 @@
 //! The token is only kept in memory. Archives larger than GitHub's 100 MB
 //! Contents API limit should be pushed as release assets instead (future work).
 
+pub mod release;
+
 use anyhow::{bail, Context, Result};
 use base64::Engine;
 use reqwest::header::{ACCEPT, AUTHORIZATION, USER_AGENT};

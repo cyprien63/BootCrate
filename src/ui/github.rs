@@ -190,6 +190,11 @@ fn archive_sync_card(app: &mut App, ui: &mut Ui) {
                 app.github.archive_path = path.to_string_lossy().to_string();
             }
         }
+        if ui.add(theme::secondary_button("Parcourir…")).clicked() {
+            if let Some(path) = widgets::pick_file(&["bcrate", "zst"]) {
+                app.github.archive_path = path;
+            }
+        }
         if !app.github.archive_path.trim().is_empty()
             && ui
                 .add(theme::secondary_button("Ouvrir le dossier"))

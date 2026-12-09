@@ -268,6 +268,46 @@ fn prepare_offline(
                     rel_path: rel,
                     kind: kind.to_string(),
                     label: format!("{} · {name}", action.kind_label()),
+                    auth_token: None,
+                });
+            }
+            ArtifactSource::Github { repo, asset } if !repo.trim().is_empty() => {
+                let resolved = crate::github::release::resolve_latest_asset(
+                    repo.trim(),
+                    asset,
+                    action.asset_hint(),
+                )
+                .with_context(|| {
+                    format!(
+                        "action #{}: résolution de la dernière release de {}",
+                        index + 1,
+                        repo.trim()
+                    )
+                })?;
+                bus.info(
+                    "export",
+                    format!(
+                        "Action #{}: asset GitHub {} ({})",
+                        index + 1,
+                        resolved.name,
+                        format_bytes(resolved.size)
+                    ),
+                );
+                let used = if subdir == "assets" {
+                    &mut used_assets
+                } else {
+                    &mut used_packages
+                };
+                let name = unique_name(used, &crate::core::util::sanitize_filename(&resolved.name));
+                let rel = format!("{subdir}/{name}");
+                jobs.push(FetchJob {
+                    action_index: index,
+                    source: FetchSource::Url(resolved.download_url),
+                    dest: staging.join(&rel),
+                    rel_path: rel,
+                    kind: kind.to_string(),
+                    label: format!("{} · {name}", action.kind_label()),
+                    auth_token: crate::github::release::github_token(),
                 });
             }
             ArtifactSource::Local { path } if !path.trim().is_empty() => {
@@ -291,9 +331,12 @@ fn prepare_offline(
                     rel_path: rel,
                     kind: kind.to_string(),
                     label: format!("{} · {name}", action.kind_label()),
+                    auth_token: None,
                 });
             }
-            ArtifactSource::Url { .. } | ArtifactSource::Local { .. } => {
+            ArtifactSource::Url { .. }
+            | ArtifactSource::Local { .. }
+            | ArtifactSource::Github { .. } => {
                 skipped_empty += 1;
             }
             ArtifactSource::Bundled { path } => {

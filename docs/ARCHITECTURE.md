@@ -30,6 +30,7 @@ BootCrate/
 │  │  ├─ windows.rs        wallpaper, theme, elevation helpers
 │  │  └─ fallback.rs       no-op implementations for other targets
 │  ├─ github/mod.rs        GitHub Contents API (GET/PUT, base64)
+│  ├─ github/release.rs    latest release asset resolution
 │  └─ ui/
 │     ├─ mod.rs            window layout, header, tab bar, live logs
 │     ├─ theme.rs          dark theme palette and widget styles
@@ -93,9 +94,17 @@ Action sources use a tagged `ArtifactSource`:
 ```json
 {"type": "url", "url": "https://example.com/tool.deb"}
 {"type": "local", "path": "~/Downloads/tool.deb"}
+{"type": "github", "repo": "owner/repo", "asset": "tool-*.deb"}
 {"type": "bundled", "path": "packages/tool.deb"}
 {"type": "none"}
 ```
+
+A `github` source targets the latest release of a repository. `repo` accepts
+`owner/repo` or any GitHub URL; `asset` is optional (empty = automatic choice).
+The resolver (`github/release.rs`) filters assets by the action format
+(`.exe`/`.msi`/`.deb`/`.rpm`/`.AppImage`), prefers the host architecture and
+downloads `browser_download_url`. An explicit asset name, substring or glob
+overrides the automatic selection.
 
 An action targeting the other operating system is reported as `skipped`, never
 as a hard failure, so a mixed profile remains usable on both platforms.
@@ -135,6 +144,8 @@ extraction and every bundled path is verified to exist.
 2. For every enabled action that carries an `ArtifactSource`:
    * URL → streamed download into `packages/` (or `assets/` for dotfiles and
      wallpapers) with SHA-256 computation and live progress;
+   * GitHub release → `/releases/latest` is queried first, the matching asset is
+     selected and then downloaded like a URL;
    * local file → copied into the same layout;
    * already bundled → left untouched.
 3. Rewrite every successfully bundled action source to

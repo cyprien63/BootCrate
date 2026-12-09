@@ -110,37 +110,44 @@ fn import_card(app: &mut App, ui: &mut Ui) {
                     p.text(
                         egui::pos2(btn.center().x, btn.center().y + 7.0),
                         Align2::CENTER_CENTER,
-                        ".tar.zst",
+                        ".bcrate / .tar.zst",
                         theme::small_font(),
                         text_color,
                     );
                 }
                 if !busy && response.clicked() {
-                    app.start_inspect();
+                    // Always open the file explorer, then import the selection.
+                    if let Some(path) = widgets::pick_file(&["bcrate", "zst"]) {
+                        app.install.archive_path = path;
+                        app.start_inspect();
+                    }
                 }
                 if response.hovered() {
                     ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
                 }
 
-                egui::Frame::new()
-                    .fill(theme::BG)
-                    .stroke(Stroke::new(1.0_f32, theme::BORDER))
-                    .corner_radius(theme::control_radius())
-                    .inner_margin(Margin::symmetric(8, 4))
-                    .show(ui, |ui| {
-                        ui.add(
-                            TextEdit::singleline(&mut app.install.archive_path)
-                                .font(theme::mono(11.0))
-                                .text_color(theme::TEXT)
-                                .frame(false)
-                                .desired_width(220.0)
-                                .hint_text("chemin de l'archive (.tar.zst)"),
-                        );
-                    });
-
-                let exists = crate::core::util::expand_home(&app.install.archive_path).is_file();
                 if !app.install.archive_path.trim().is_empty() {
+                    let path = app.install.archive_path.clone();
+                    let name = std::path::Path::new(&path)
+                        .file_name()
+                        .map(|name| name.to_string_lossy().to_string())
+                        .unwrap_or_else(|| path.clone());
+                    ui.label(
+                        RichText::new(name)
+                            .font(theme::mono(11.0))
+                            .color(theme::TEXT),
+                    )
+                    .on_hover_text(&path);
+                    if !busy && ui.small_button("Réessayer").clicked() {
+                        // Retry with the current path (for example after typing
+                        // the password of an encrypted archive).
+                        app.start_inspect();
+                    }
+                    let exists =
+                        crate::core::util::expand_home(&app.install.archive_path).is_file();
                     widgets::ready_badge(ui, exists);
+                } else {
+                    widgets::hint(ui, "Clique sur le bouton pour parcourir tes fichiers.");
                 }
 
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -169,8 +176,8 @@ fn empty_archive(ui: &mut Ui) {
             );
             ui.label(
                 RichText::new(
-                    "Indiquez le chemin d'une archive, puis cliquez sur « Importer une archive ». \
-                     Le manifeste est extrait dans un dossier temporaire.",
+                    "Clique sur « Importer une archive » pour choisir un fichier \
+                     .bcrate / .tar.zst. Le manifeste est extrait dans un dossier temporaire.",
                 )
                 .font(theme::small_font())
                 .color(theme::MUTED),

@@ -3,7 +3,7 @@
 //! Every action is defensive: if it belongs to the other OS it is reported as
 //! "ignored" instead of failing the whole restore.
 
-use crate::core::download::download_blocking;
+use crate::core::download::download_blocking_auth;
 use crate::core::events::Bus;
 use crate::core::exec::{run_checked, CommandSpec};
 use crate::core::util::{
@@ -228,7 +228,10 @@ fn script(
         let (_file, path) = temp.keep().context("conservation du script temporaire")?;
         (path, true)
     } else if !a.source.is_none() {
-        (resolve_source(&a.source, base, bus, "script")?, false)
+        (
+            resolve_source(&a.source, base, bus, "script", &[a.shell.extension()])?,
+            false,
+        )
     } else {
         bail!("script vide: renseignez un contenu inline ou une source");
     };
@@ -302,7 +305,22 @@ fn installer(
     if a.source.is_none() {
         bail!("installateur sans source");
     }
-    let file = resolve_source(&a.source, base, bus, "installateur")?;
+    // Skip a foreign-OS installer before downloading or querying GitHub.
+    let supported = match a.format {
+        InstallerFormat::Exe | InstallerFormat::Msi | InstallerFormat::Other => cfg!(windows),
+        InstallerFormat::Deb | InstallerFormat::Rpm => cfg!(target_os = "linux"),
+    };
+    if !supported {
+        bus.warn(
+            SRC,
+            format!(
+                "installateur {} ignoré: action destinée à l'autre système.",
+                a.format.label()
+            ),
+        );
+        return Ok(S::Skipped);
+    }
+    let file = resolve_source(&a.source, base, bus, "installateur", a.format.extensions())?;
     let file_str = file.to_string_lossy().to_string();
     match a.format {
         InstallerFormat::Exe => {
@@ -375,7 +393,7 @@ fn appimage(
         bus.warn(SRC, "AppImage ignoré sous Windows.");
         return Ok(S::Skipped);
     }
-    let file = resolve_source(&a.source, base, bus, "AppImage")?;
+    let file = resolve_source(&a.source, base, bus, "AppImage", &["appimage"])?;
     let file_name = file
         .file_name()
         .and_then(|n| n.to_str())
@@ -438,7 +456,7 @@ fn file_copy(
     bus: &Bus,
 ) -> Result<crate::model::ActionRunState> {
     use crate::model::ActionRunState as S;
-    let file = resolve_source(&a.source, base, bus, "dotfile")?;
+    let file = resolve_source(&a.source, base, bus, "dotfile", &[])?;
     if a.destination.trim().is_empty() {
         bail!("destination vide pour la copie de fichier");
     }
@@ -474,7 +492,13 @@ fn wallpaper(
     bus: &Bus,
 ) -> Result<crate::model::ActionRunState> {
     use crate::model::ActionRunState as S;
-    let file = resolve_source(&a.source, base, bus, "fond d'écran")?;
+    let file = resolve_source(
+        &a.source,
+        base,
+        bus,
+        "fond d'écran",
+        &["png", "jpg", "jpeg", "webp"],
+    )?;
     crate::platforms::set_wallpaper(&file)?;
     bus.success(SRC, "Fond d'écran appliqué.");
     Ok(S::Ok)
@@ -507,6 +531,7 @@ fn resolve_source(
     base: Option<&Path>,
     bus: &Bus,
     label: &str,
+    extensions: &[&str],
 ) -> Result<PathBuf> {
     match source {
         ArtifactSource::Bundled { path } => {
@@ -532,27 +557,69 @@ fn resolve_source(
             if url.trim().is_empty() {
                 bail!("URL vide pour {label}");
             }
-            let cache = download_cache_dir()?;
-            let digest = Sha256::digest(url.as_bytes());
-            let prefix = hex::encode(&digest[..6]);
-            let name = filename_from_url(url);
-            let dir = cache.join(prefix);
-            std::fs::create_dir_all(&dir)
-                .with_context(|| format!("création de {}", dir.display()))?;
-            let dest = dir.join(name);
-            if dest.is_file() && std::fs::metadata(&dest)?.len() > 0 {
-                bus.info(
-                    SRC,
-                    format!("{label}: réutilisation du cache {}", dest.display()),
-                );
-                return Ok(dest);
+            cached_download(url.trim(), None, bus, label, None)
+        }
+        ArtifactSource::Github { repo, asset } => {
+            if repo.trim().is_empty() {
+                bail!("dépôt GitHub vide pour {label}");
             }
-            bus.info(SRC, format!("{label}: téléchargement de {url}"));
-            download_blocking(url, &dest, bus, SRC, label)?;
-            Ok(dest)
+            bus.info(
+                SRC,
+                format!(
+                    "{label}: recherche de la dernière release GitHub de {}…",
+                    repo.trim()
+                ),
+            );
+            let resolved =
+                crate::github::release::resolve_latest_asset(repo.trim(), asset, extensions)?;
+            bus.info(
+                SRC,
+                format!(
+                    "{label}: asset GitHub {} ({})",
+                    resolved.name,
+                    format_bytes(resolved.size)
+                ),
+            );
+            cached_download(
+                &resolved.download_url,
+                Some(&resolved.name),
+                bus,
+                label,
+                crate::github::release::github_token().as_deref(),
+            )
         }
         ArtifactSource::None => bail!("aucune source de fichier pour {label}"),
     }
+}
+
+/// Download a remote file into the per-URL cache, reusing it when present.
+fn cached_download(
+    url: &str,
+    file_name: Option<&str>,
+    bus: &Bus,
+    label: &str,
+    bearer: Option<&str>,
+) -> Result<PathBuf> {
+    let cache = download_cache_dir()?;
+    let digest = Sha256::digest(url.as_bytes());
+    let prefix = hex::encode(&digest[..6]);
+    let name = file_name
+        .map(crate::core::util::sanitize_filename)
+        .filter(|name| !name.trim().is_empty())
+        .unwrap_or_else(|| filename_from_url(url));
+    let dir = cache.join(prefix);
+    std::fs::create_dir_all(&dir).with_context(|| format!("création de {}", dir.display()))?;
+    let dest = dir.join(name);
+    if dest.is_file() && std::fs::metadata(&dest)?.len() > 0 {
+        bus.info(
+            SRC,
+            format!("{label}: réutilisation du cache {}", dest.display()),
+        );
+        return Ok(dest);
+    }
+    bus.info(SRC, format!("{label}: téléchargement de {url}"));
+    download_blocking_auth(url, &dest, bus, SRC, label, bearer)?;
+    Ok(dest)
 }
 
 fn download_cache_dir() -> Result<PathBuf> {

@@ -39,6 +39,25 @@ script and asset, bundles them in `packages/` and `assets/`, rewrites the action
 sources to `bundled`, and produces a single `.bcrate` archive that restores a
 machine with no Internet connection.
 
+### Flexible installer sources
+
+Every installer (`.exe`, `.msi`, `.deb`, `.rpm`, `.AppImage` or another format)
+can take its file from:
+
+* a **local file** chosen with the native file picker;
+* a **direct URL** downloaded at install time (or bundled offline);
+* the **latest GitHub release** of a repository: paste the repository link
+  (`https://github.com/owner/repo` or `owner/repo`) and BootCrate does the rest.
+
+For GitHub sources, BootCrate resolves `/releases/latest` automatically and
+picks the asset matching the selected format (for example the x64 `.deb` for a
+Debian installer). An optional `asset` field in the manifest JSON (name,
+substring or glob such as `*win64*.exe`) overrides the automatic choice. The
+release is resolved at installation time in online mode, and at export time in
+offline mode so the latest asset is embedded in the archive. Set `GITHUB_TOKEN`
+(or `GH_TOKEN`) to avoid anonymous API rate limits or to read private
+repositories.
+
 ### Native archive format
 
 * `tar` + `zstd` compression (level 1–19).
@@ -138,8 +157,8 @@ release tagged `v<version>-build.<run_number>`.
 ## 🧭 Usage
 
 1. **Éditeur** — create a profile, choose the target OS and add actions.
-   Each action has a source (`URL`, local file or bundled file), optional
-   elevation and a free-form note.
+   Each action has a source (local file, direct URL, latest GitHub release or
+   bundled file), optional elevation and a free-form note.
 2. **Export / Hors ligne** — pick an output directory, a file name, compression
    level and optional password. Enable *Hors ligne* to bundle every resource.
 3. **Installation** — load a `.bcrate` archive (or drag and drop it on the

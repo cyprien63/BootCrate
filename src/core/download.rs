@@ -22,17 +22,23 @@ pub fn http_client() -> Result<reqwest::Client> {
         .context("création du client HTTP")
 }
 
-pub async fn download_one(
+/// Download `url` with an optional bearer token. The token is only used for
+/// resolved GitHub asset URLs, never for arbitrary user URLs.
+pub async fn download_one_auth(
     client: &reqwest::Client,
     url: &str,
     dest: &Path,
     bus: &Bus,
     source: &str,
     label: &str,
+    bearer: Option<&str>,
 ) -> Result<(u64, String)> {
     ensure_parent(dest)?;
-    let response = client
-        .get(url)
+    let mut request = client.get(url);
+    if let Some(token) = bearer {
+        request = request.header(reqwest::header::AUTHORIZATION, format!("Bearer {token}"));
+    }
+    let response = request
         .send()
         .await
         .with_context(|| format!("téléchargement de {url}"))?;
@@ -98,13 +104,14 @@ pub async fn download_one(
     Ok((done, hex::encode(hasher.finalize())))
 }
 
-/// Convenience wrapper for synchronous worker threads.
-pub fn download_blocking(
+/// Blocking download with an optional bearer token (GitHub release assets).
+pub fn download_blocking_auth(
     url: &str,
     dest: &Path,
     bus: &Bus,
     source: &str,
     label: &str,
+    bearer: Option<&str>,
 ) -> Result<(u64, String)> {
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
@@ -112,7 +119,7 @@ pub fn download_blocking(
         .context("création du runtime tokio")?;
     runtime.block_on(async {
         let client = http_client()?;
-        download_one(&client, url, dest, bus, source, label).await
+        download_one_auth(&client, url, dest, bus, source, label, bearer).await
     })
 }
 
@@ -134,6 +141,8 @@ pub struct FetchJob {
     /// `package`, `asset` or `script`.
     pub kind: String,
     pub label: String,
+    /// Optional bearer token, only for resolved GitHub release assets.
+    pub auth_token: Option<String>,
 }
 
 #[derive(Clone, Debug)]
@@ -177,7 +186,16 @@ pub async fn fetch_all(jobs: Vec<FetchJob>, bus: Bus) -> Result<Vec<FetchOutcome
             );
             let result = match &job.source {
                 FetchSource::Url(url) => {
-                    download_one(&client, url, &job.dest, &bus, "export", &job.label).await
+                    download_one_auth(
+                        &client,
+                        url,
+                        &job.dest,
+                        &bus,
+                        "export",
+                        &job.label,
+                        job.auth_token.as_deref(),
+                    )
+                    .await
                 }
                 FetchSource::Local(path) => {
                     let path = path.clone();
