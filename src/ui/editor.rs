@@ -8,7 +8,7 @@ use crate::app::{default_export_name, ActionFilter, App};
 use crate::model::{
     Action, ActionKind, AppImageAction, AptAction, CommandAction, FileCopyAction, InstallerAction,
     InstallerFormat, NpmAction, OsTarget, ScriptAction, Shell, ThemeAction, WallpaperAction,
-    WingetAction,
+    WallpaperMode, WingetAction,
 };
 use crate::ui::widgets::Icon;
 use crate::ui::{theme, widgets};
@@ -1015,38 +1015,69 @@ fn filecopy_fields(ui: &mut Ui, index: usize, a: &mut FileCopyAction) {
 }
 
 fn wallpaper_fields(ui: &mut Ui, index: usize, a: &mut WallpaperAction) {
-    widgets::source_editor(
-        ui,
-        &format!("wall_src_{index}"),
-        &mut a.source,
-        false,
-        &["png", "jpg", "jpeg", "webp"],
-    );
-    ui.horizontal(|ui| {
-        label(ui, "Mise à l'échelle");
-        egui::ComboBox::from_id_salt(("wall_fit", index))
-            .selected_text(match a.fit.as_str() {
-                "fit" => "Ajuster",
-                "stretch" => "Étirer",
-                "center" => "Centrer",
-                _ => "Remplir",
-            })
-            .width(170.0)
-            .show_ui(ui, |ui| {
-                for (key, text) in [
-                    ("fill", "Remplir"),
-                    ("fit", "Ajuster"),
-                    ("stretch", "Étirer"),
-                    ("center", "Centrer"),
-                ] {
-                    ui.selectable_value(&mut a.fit, key.to_string(), text);
-                }
-            });
+    ui.horizontal_wrapped(|ui| {
+        label(ui, "Type de fond");
+        let previous = a.mode;
+        widgets::wallpaper_mode_selector(ui, &mut a.mode);
+        if a.mode != previous && a.mode == WallpaperMode::Image && a.source.is_none() {
+            a.source = crate::model::ArtifactSource::Local {
+                path: String::new(),
+            };
+        }
     });
+
+    match a.mode {
+        WallpaperMode::Image => {
+            widgets::source_editor(
+                ui,
+                &format!("wall_src_{index}"),
+                &mut a.source,
+                false,
+                &["png", "jpg", "jpeg", "webp"],
+            );
+            ui.horizontal(|ui| {
+                label(ui, "Mise à l'échelle");
+                egui::ComboBox::from_id_salt(("wall_fit", index))
+                    .selected_text(match a.fit.as_str() {
+                        "fit" => "Ajuster",
+                        "stretch" => "Étirer",
+                        "center" => "Centrer",
+                        _ => "Remplir",
+                    })
+                    .width(170.0)
+                    .show_ui(ui, |ui| {
+                        for (key, text) in [
+                            ("fill", "Remplir"),
+                            ("fit", "Ajuster"),
+                            ("stretch", "Étirer"),
+                            ("center", "Centrer"),
+                        ] {
+                            ui.selectable_value(&mut a.fit, key.to_string(), text);
+                        }
+                    });
+            });
+        }
+        WallpaperMode::Solid => {
+            widgets::color_field(ui, "Couleur", &mut a.color);
+        }
+        WallpaperMode::Gradient => {
+            widgets::color_field(ui, "Couleur de début", &mut a.gradient_start);
+            widgets::color_field(ui, "Couleur de fin", &mut a.gradient_end);
+            ui.horizontal(|ui| {
+                label(ui, "Angle");
+                ui.add(
+                    egui::Slider::new(&mut a.gradient_angle, 0.0..=360.0)
+                        .suffix("°")
+                        .show_value(true),
+                );
+            });
+        }
+    }
     widgets::hint(
         ui,
-        "Appliqué via gsettings (GNOME/Cinnamon), plasma-apply-wallpaperimage (KDE), \
-         xfconf-query (XFCE), swaymsg, feh, ou SystemParametersInfo sous Windows.",
+        "Image : appliquée via gsettings (GNOME/Cinnamon), plasma-apply-wallpaperimage (KDE), \
+         xfconf-query (XFCE), swaymsg, feh ou SystemParametersInfo sous Windows. \
+         Couleur et dégradé : une image 1920 × 1080 est générée localement.",
     );
 }
 

@@ -7,12 +7,12 @@ use crate::core::download::download_blocking_auth;
 use crate::core::events::Bus;
 use crate::core::exec::{run_checked, CommandSpec};
 use crate::core::util::{
-    ensure_parent, expand_home, filename_from_url, format_bytes, safe_join, which,
+    ensure_parent, expand_home, filename_from_url, format_bytes, parse_hex_color, safe_join, which,
 };
 use crate::model::{
     Action, AppImageAction, AptAction, ArtifactSource, CommandAction, FileCopyAction,
     InstallerAction, InstallerFormat, NpmAction, ScriptAction, Shell, ThemeAction, WallpaperAction,
-    WingetAction,
+    WallpaperMode, WingetAction,
 };
 use anyhow::{bail, Context, Result};
 use sha2::{Digest, Sha256};
@@ -492,16 +492,130 @@ fn wallpaper(
     bus: &Bus,
 ) -> Result<crate::model::ActionRunState> {
     use crate::model::ActionRunState as S;
-    let file = resolve_source(
-        &a.source,
-        base,
-        bus,
-        "fond d'écran",
-        &["png", "jpg", "jpeg", "webp"],
-    )?;
+    let file = match a.mode {
+        WallpaperMode::Image => resolve_source(
+            &a.source,
+            base,
+            bus,
+            "fond d'écran",
+            &["png", "jpg", "jpeg", "webp"],
+        )?,
+        WallpaperMode::Solid => {
+            bus.info(SRC, format!("fond d'écran: couleur unie {}", a.color));
+            render_wallpaper(a, bus)?
+        }
+        WallpaperMode::Gradient => {
+            bus.info(
+                SRC,
+                format!(
+                    "fond d'écran: dégradé {} → {} ({}°)",
+                    a.gradient_start, a.gradient_end, a.gradient_angle
+                ),
+            );
+            render_wallpaper(a, bus)?
+        }
+    };
     crate::platforms::set_wallpaper(&file)?;
     bus.success(SRC, "Fond d'écran appliqué.");
     Ok(S::Ok)
+}
+
+/// Render a solid colour or a two-colour gradient to a PNG in the cache and
+/// return its path. Desktop environments only accept image files, so BootCrate
+/// generates one locally (no asset needs to be bundled in the archive).
+fn render_wallpaper(a: &WallpaperAction, bus: &Bus) -> Result<PathBuf> {
+    const WIDTH: u32 = 1920;
+    const HEIGHT: u32 = 1080;
+
+    let dir = dirs::cache_dir()
+        .unwrap_or_else(std::env::temp_dir)
+        .join("BootCrate")
+        .join("wallpapers");
+    std::fs::create_dir_all(&dir).with_context(|| format!("création de {}", dir.display()))?;
+
+    let key = match a.mode {
+        WallpaperMode::Solid => format!("solid:{}", a.color),
+        WallpaperMode::Gradient => format!(
+            "gradient:{}:{}:{:.1}",
+            a.gradient_start, a.gradient_end, a.gradient_angle
+        ),
+        WallpaperMode::Image => unreachable!("image wallpapers are not rendered"),
+    };
+    let digest = Sha256::digest(key.as_bytes());
+    let path = dir.join(format!("{}.png", hex::encode(&digest[..12])));
+
+    if path.is_file() && std::fs::metadata(&path)?.len() > 0 {
+        bus.info(
+            SRC,
+            format!("fond d'écran: réutilisation de {}", path.display()),
+        );
+        return Ok(path);
+    }
+
+    let start = parse_hex_color(if a.mode == WallpaperMode::Gradient {
+        &a.gradient_start
+    } else {
+        &a.color
+    })
+    .unwrap_or([0x1B, 0x23, 0x2F]);
+    let end = parse_hex_color(&a.gradient_end).unwrap_or(start);
+
+    let mut pixels = vec![0u8; (WIDTH * HEIGHT * 3) as usize];
+    if a.mode == WallpaperMode::Solid {
+        for pixel in pixels.chunks_exact_mut(3) {
+            pixel.copy_from_slice(&start);
+        }
+    } else {
+        let angle = a.gradient_angle.to_radians();
+        let (dx, dy) = (angle.cos(), angle.sin());
+        let corners = [0.0_f32, 1.0];
+        let mut min = f32::INFINITY;
+        let mut max = f32::NEG_INFINITY;
+        for &v in &corners {
+            for &u in &corners {
+                let projection = u * dx + v * dy;
+                min = min.min(projection);
+                max = max.max(projection);
+            }
+        }
+        let span = (max - min).max(f32::EPSILON);
+        for y in 0..HEIGHT {
+            let v = y as f32 / (HEIGHT - 1) as f32;
+            for x in 0..WIDTH {
+                let u = x as f32 / (WIDTH - 1) as f32;
+                let t = ((u * dx + v * dy) - min) / span;
+                let offset = ((y * WIDTH + x) * 3) as usize;
+                pixels[offset] = mix(start[0], end[0], t);
+                pixels[offset + 1] = mix(start[1], end[1], t);
+                pixels[offset + 2] = mix(start[2], end[2], t);
+            }
+        }
+    }
+
+    let file = std::fs::File::create(&path)
+        .with_context(|| format!("création du fond d'écran {}", path.display()))?;
+    let writer = std::io::BufWriter::new(file);
+    let mut encoder = png::Encoder::new(writer, WIDTH, HEIGHT);
+    encoder.set_color(png::ColorType::Rgb);
+    encoder.set_depth(png::BitDepth::Eight);
+    let mut png_writer = encoder
+        .write_header()
+        .context("écriture de l'en-tête PNG")?;
+    png_writer
+        .write_image_data(&pixels)
+        .context("écriture des pixels du fond d'écran")?;
+    png_writer.finish().context("finalisation du PNG")?;
+
+    bus.info(
+        SRC,
+        format!("fond d'écran: image générée {}", path.display()),
+    );
+    Ok(path)
+}
+
+fn mix(a: u8, b: u8, t: f32) -> u8 {
+    let t = t.clamp(0.0, 1.0);
+    (a as f32 + (b as f32 - a as f32) * t).round() as u8
 }
 
 fn theme(a: &ThemeAction, bus: &Bus) -> Result<crate::model::ActionRunState> {
@@ -634,6 +748,37 @@ fn download_cache_dir() -> Result<PathBuf> {
 mod tests {
     use super::*;
     use crate::model::{ActionOptions, FileCopyAction};
+
+    #[test]
+    fn renders_solid_and_gradient_wallpapers() {
+        let (bus, _rx) = Bus::channel();
+        for (mode, expected_start) in [
+            (WallpaperMode::Solid, [0x12, 0x34, 0x56]),
+            (WallpaperMode::Gradient, [0x12, 0x34, 0x56]),
+        ] {
+            let action = WallpaperAction {
+                options: ActionOptions::default(),
+                source: ArtifactSource::None,
+                fit: "fill".into(),
+                mode,
+                color: "#123456".into(),
+                gradient_start: "#123456".into(),
+                gradient_end: "#ABCDEF".into(),
+                gradient_angle: 90.0,
+            };
+            let path = render_wallpaper(&action, &bus).unwrap();
+            let bytes = std::fs::read(&path).unwrap();
+            assert_eq!(&bytes[..8], b"\x89PNG\r\n\x1a\n");
+            let decoder = png::Decoder::new(&bytes[..]);
+            let mut reader = decoder.read_info().unwrap();
+            let mut buffer = vec![0; reader.output_buffer_size()];
+            let info = reader.next_frame(&mut buffer).unwrap();
+            assert_eq!((info.width, info.height), (1920, 1080));
+            assert_eq!(info.color_type, png::ColorType::Rgb);
+            assert_eq!(&buffer[..3], &expected_start);
+            assert_eq!(buffer.len(), (1920 * 1080 * 3) as usize);
+        }
+    }
 
     #[test]
     fn copies_local_file() {

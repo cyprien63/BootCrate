@@ -22,6 +22,23 @@ pub fn expand_home(input: &str) -> PathBuf {
     PathBuf::from(trimmed)
 }
 
+/// Parse a `#RRGGBB` or `#RGB` colour used by the wallpaper presets.
+pub fn parse_hex_color(input: &str) -> Option<[u8; 3]> {
+    let value = input.trim().trim_start_matches('#');
+    let expanded;
+    let value = if value.len() == 3 {
+        expanded = value.chars().flat_map(|c| [c, c]).collect::<String>();
+        expanded.as_str()
+    } else {
+        value
+    };
+    if value.len() != 6 || !value.chars().all(|c| c.is_ascii_hexdigit()) {
+        return None;
+    }
+    let parse = |range: std::ops::Range<usize>| u8::from_str_radix(&value[range], 16).ok();
+    Some([parse(0..2)?, parse(2..4)?, parse(4..6)?])
+}
+
 /// Join a path coming from an archive with a trusted root, refusing absolute
 /// paths and `..` traversal.
 pub fn safe_join(root: &Path, relative: &str) -> Result<PathBuf> {
@@ -280,5 +297,19 @@ pub fn open_in_file_manager(target: &Path, select: bool) -> Result<()> {
     {
         let _ = (target, select);
         bail!("ouverture du gestionnaire de fichiers non supportée")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::parse_hex_color;
+
+    #[test]
+    fn parses_hex_colours() {
+        assert_eq!(parse_hex_color("#F74C00"), Some([0xF7, 0x4C, 0x00]));
+        assert_eq!(parse_hex_color("1b232f"), Some([0x1B, 0x23, 0x2F]));
+        assert_eq!(parse_hex_color("#abc"), Some([0xAA, 0xBB, 0xCC]));
+        assert_eq!(parse_hex_color("#12345"), None);
+        assert_eq!(parse_hex_color("nope"), None);
     }
 }

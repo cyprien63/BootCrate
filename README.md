@@ -27,7 +27,8 @@ No Electron, no WebView, no JavaScript: a fast native interface powered by
 
 ### Appearance & personalization
 
-* Wallpapers (GNOME, KDE, XFCE, Sway, `feh`, Windows `SystemParametersInfo`).
+* Wallpapers: image (local file, URL or latest GitHub release), solid colour or
+  two-colour gradient (GNOME, KDE, XFCE, Sway, `feh`, Windows `SystemParametersInfo`).
 * GTK theme, icon theme, cursor and dark-mode preference.
 * Dotfiles and configuration files copied to their destination.
 * Arbitrary post-install commands, with optional elevation.

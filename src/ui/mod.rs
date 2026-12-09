@@ -39,7 +39,7 @@ pub fn show(app: &mut App, ctx: &egui::Context) {
             bottom: 22,
         }))
         .show(ctx, |ui| {
-            ScrollArea::vertical()
+            ScrollArea::both()
                 .id_salt("bootcrate_page_scroll")
                 .auto_shrink([false, false])
                 .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::VisibleWhenNeeded)

@@ -81,7 +81,7 @@ Ten action kinds are supported:
 | `installer`  | both     | `.exe`, `.msi`, `.deb`, `.rpm` with silent arguments |
 | `appimage`   | Linux    | copy, `chmod +x`, optional `.desktop` entry |
 | `file_copy`  | both     | dotfiles and configuration files |
-| `wallpaper`  | both     | desktop-specific wallpaper APIs |
+| `wallpaper`  | both     | image, solid colour or gradient via desktop-specific APIs |
 | `theme`      | both     | GTK theme, icon theme, cursor, dark mode |
 | `command`    | both     | arbitrary program with arguments and cwd |
 
@@ -108,6 +108,12 @@ overrides the automatic selection.
 
 An action targeting the other operating system is reported as `skipped`, never
 as a hard failure, so a mixed profile remains usable on both platforms.
+
+A `wallpaper` action has a `mode` field (`image`, `solid` or `gradient`, default
+`image` for older manifests). `image` uses the regular `ArtifactSource` above.
+`solid` reads `color`; `gradient` reads `gradient_start`, `gradient_end` and
+`gradient_angle`. Both colour modes render a local 1920 × 1080 PNG at install
+time, so they need no bundled asset and work in offline archives.
 
 ## Archive format (`.bcrate`)
 

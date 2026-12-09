@@ -398,6 +398,35 @@ pub struct FileCopyAction {
     pub make_executable: bool,
 }
 
+/// How the wallpaper is generated.
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum WallpaperMode {
+    /// Use an image file (local, URL, GitHub release or bundled).
+    #[default]
+    Image,
+    /// Fill the screen with a single colour.
+    Solid,
+    /// Linear gradient between two colours.
+    Gradient,
+}
+
+impl WallpaperMode {
+    pub const ALL: [WallpaperMode; 3] = [
+        WallpaperMode::Image,
+        WallpaperMode::Solid,
+        WallpaperMode::Gradient,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            WallpaperMode::Image => "Image",
+            WallpaperMode::Solid => "Couleur unie",
+            WallpaperMode::Gradient => "Dégradé",
+        }
+    }
+}
+
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 pub struct WallpaperAction {
     #[serde(flatten)]
@@ -407,10 +436,36 @@ pub struct WallpaperAction {
     /// How the wallpaper is scaled: `fill`, `fit`, `stretch` or `center`.
     #[serde(default = "default_wallpaper_fit")]
     pub fit: String,
+    #[serde(default)]
+    pub mode: WallpaperMode,
+    /// Solid colour, `#RRGGBB`.
+    #[serde(default = "default_wallpaper_color")]
+    pub color: String,
+    /// Gradient start colour, `#RRGGBB`.
+    #[serde(default = "default_wallpaper_color")]
+    pub gradient_start: String,
+    /// Gradient end colour, `#RRGGBB`.
+    #[serde(default = "default_wallpaper_gradient_end")]
+    pub gradient_end: String,
+    /// Gradient direction in degrees (0 = left→right, 90 = top→bottom).
+    #[serde(default = "default_wallpaper_angle")]
+    pub gradient_angle: f32,
 }
 
 pub fn default_wallpaper_fit() -> String {
     "fill".into()
+}
+
+pub fn default_wallpaper_color() -> String {
+    "#1B232F".into()
+}
+
+pub fn default_wallpaper_gradient_end() -> String {
+    "#F74C00".into()
+}
+
+pub fn default_wallpaper_angle() -> f32 {
+    135.0
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
@@ -598,6 +653,11 @@ impl Action {
                     path: String::new(),
                 },
                 fit: default_wallpaper_fit(),
+                mode: WallpaperMode::Image,
+                color: default_wallpaper_color(),
+                gradient_start: default_wallpaper_color(),
+                gradient_end: default_wallpaper_gradient_end(),
+                gradient_angle: default_wallpaper_angle(),
             }),
             ActionKind::Theme => Action::Theme(ThemeAction {
                 options: ActionOptions::default(),
@@ -668,7 +728,7 @@ impl Action {
             Action::Installer(a) => Some(&a.source),
             Action::AppImage(a) => Some(&a.source),
             Action::FileCopy(a) => Some(&a.source),
-            Action::Wallpaper(a) => Some(&a.source),
+            Action::Wallpaper(a) if a.mode == WallpaperMode::Image => Some(&a.source),
             _ => None,
         }
     }
@@ -738,7 +798,13 @@ impl Action {
                     a.destination.clone()
                 }
             }
-            Action::Wallpaper(a) => a.source.describe(),
+            Action::Wallpaper(a) => match a.mode {
+                WallpaperMode::Solid => format!("couleur unie {}", a.color),
+                WallpaperMode::Gradient => {
+                    format!("dégradé {} → {}", a.gradient_start, a.gradient_end)
+                }
+                WallpaperMode::Image => a.source.describe(),
+            },
             Action::Theme(a) => a.name.clone(),
             Action::Command(a) => {
                 if a.program.is_empty() {
@@ -1091,6 +1157,41 @@ mod tests {
             Some(("owner/repo", ""))
         );
         assert_eq!(action.asset_hint(), &["appimage"]);
+    }
+
+    #[test]
+    fn legacy_wallpaper_defaults_to_image() {
+        let json = r#"{
+            "kind": "wallpaper",
+            "fit": "fill",
+            "source": {"type": "local", "path": "~/wall.png"}
+        }"#;
+        let action: Action = serde_json::from_str(json).unwrap();
+        let Action::Wallpaper(wallpaper) = &action else {
+            panic!("not a wallpaper action");
+        };
+        assert_eq!(wallpaper.mode, WallpaperMode::Image);
+        assert_eq!(wallpaper.color, default_wallpaper_color());
+        assert_eq!(wallpaper.gradient_angle, default_wallpaper_angle());
+        assert!(action.source().is_some());
+    }
+
+    #[test]
+    fn solid_wallpaper_needs_no_source() {
+        let action = Action::Wallpaper(WallpaperAction {
+            options: ActionOptions::default(),
+            source: ArtifactSource::Local {
+                path: "~/ignored.png".into(),
+            },
+            fit: default_wallpaper_fit(),
+            mode: WallpaperMode::Solid,
+            color: "#112233".into(),
+            gradient_start: default_wallpaper_color(),
+            gradient_end: default_wallpaper_gradient_end(),
+            gradient_angle: default_wallpaper_angle(),
+        });
+        assert!(action.source().is_none());
+        assert!(action.title().contains("couleur unie"));
     }
 
     #[test]

@@ -1,16 +1,14 @@
-//! "Système & Apparence" view: wallpaper, theme, dotfiles and post-install
-//! commands. Every control edits real profile actions so the result is exported
-//! and replayed like the rest of the provisioning plan.
+//! "Système & Apparence" view: wallpaper and theme/appearance settings.
+//! Every control edits real profile actions so the result is exported and
+//! replayed like the rest of the provisioning plan.
 
 use crate::app::{App, Tab};
-use crate::model::{
-    Action, ActionKind, ArtifactSource, CommandAction, FileCopyAction, ThemeAction, WallpaperAction,
-};
+use crate::model::{Action, ActionKind, ArtifactSource, ThemeAction, WallpaperMode};
 use crate::ui::theme;
-use crate::ui::widgets::{self, Icon};
+use crate::ui::widgets;
 use eframe::egui::{
-    self, Align, Align2, Color32, CornerRadius, Layout, Margin, Pos2, Rect, RichText, Sense,
-    Stroke, StrokeKind, TextEdit, Ui, Vec2,
+    self, Align, Align2, Color32, CornerRadius, Layout, Pos2, Rect, RichText, Sense, Stroke,
+    StrokeKind, Ui, Vec2,
 };
 
 const CARD_HEIGHT: f32 = 307.0;
@@ -18,8 +16,6 @@ const CARD_HEIGHT: f32 = 307.0;
 const CARD_INNER_HEIGHT: f32 = 273.0;
 /// Section title row used by the two top cards.
 const TITLE_ROW: f32 = 19.0;
-/// Bottom panel inner height: outer 365 − 2 px border − 2 × 16 px padding.
-const PANEL_INNER_HEIGHT: f32 = 331.0;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum FitMode {
@@ -85,10 +81,6 @@ pub fn show(app: &mut App, ui: &mut Ui) {
             },
         );
     });
-
-    // The parent layout already inserts `item_spacing.y` after the card row.
-    ui.add_space(8.5);
-    bottom_panel(app, ui);
 }
 
 fn find_action(profile: &crate::model::Profile, pred: impl Fn(&Action) -> bool) -> Option<usize> {
@@ -174,68 +166,101 @@ fn wallpaper_card(app: &mut App, ui: &mut Ui) {
         ui.spacing_mut().item_spacing.y = 0.0;
         ui.set_min_height(CARD_INNER_HEIGHT);
         header = card_header(ui, "Fond d'écran", index, "Ajouter");
-        ui.add_space(12.5);
+        ui.add_space(10.0);
 
         let Some(index) = index else {
             widgets::hint(
                 ui,
-                "Aucun fond d'écran configuré. Ajoutez une image pour l'appliquer à l'installation.",
+                "Aucun fond d'écran configuré. Ajoutez une image, une couleur ou un dégradé.",
             );
             return;
         };
 
-        let path = match &app.store.profiles[app.selected].actions[index] {
-            Action::Wallpaper(WallpaperAction { source, .. }) => {
-                source.local_path().unwrap_or("").to_string()
-            }
-            _ => String::new(),
+        let (mode, color, start, end, angle) =
+            if let Action::Wallpaper(action) = &app.store.profiles[app.selected].actions[index] {
+                (
+                    action.mode,
+                    action.color.clone(),
+                    action.gradient_start.clone(),
+                    action.gradient_end.clone(),
+                    action.gradient_angle,
+                )
+            } else {
+                (
+                    WallpaperMode::Image,
+                    crate::model::default_wallpaper_color(),
+                    crate::model::default_wallpaper_color(),
+                    crate::model::default_wallpaper_gradient_end(),
+                    crate::model::default_wallpaper_angle(),
+                )
+            };
+        wallpaper_preview(ui, 94.0, mode, &color, &start, &end, angle);
+
+        ui.add_space(9.0);
+        let action = match &mut app.store.profiles[app.selected].actions[index] {
+            Action::Wallpaper(action) => action,
+            _ => return,
         };
-        wallpaper_preview(ui, 148.5);
-
-        ui.add_space(13.0);
-        let mut fit_value = FitMode::Fill;
+        let previous_mode = action.mode;
+        changed |= widgets::wallpaper_mode_selector(ui, &mut action.mode);
+        if action.mode != previous_mode
+            && action.mode == WallpaperMode::Image
+            && matches!(action.source, ArtifactSource::None)
         {
-            let action = &mut app.store.profiles[app.selected].actions[index];
-            if let Action::Wallpaper(action) = action {
-                if !matches!(action.source, ArtifactSource::Local { .. }) {
-                    action.source = ArtifactSource::Local { path };
-                }
-                if let ArtifactSource::Local { path } = &mut action.source {
-                    field_frame(ui, |ui| {
-                        changed |= ui
-                            .add_sized(
-                                Vec2::new(ui.available_width(), 33.0),
-                                TextEdit::singleline(path)
-                                    .frame(false)
-                                    .font(theme::mono(12.0))
-                                    .vertical_align(Align::Center)
-                                    .hint_text("~/images/wallpaper.png"),
-                            )
-                            .changed();
-                    });
-                }
-                fit_value = FitMode::from_str(&action.fit);
-            }
+            action.source = ArtifactSource::Local {
+                path: String::new(),
+            };
         }
+        ui.add_space(8.0);
 
-        ui.add_space(13.0);
-        let mut fit = fit_value;
-        let fit_changed = widgets::segmented(
-            ui,
-            &mut fit,
-            &[
-                (FitMode::Fill, "Remplir"),
-                (FitMode::Fit, "Ajuster"),
-                (FitMode::Stretch, "Étirer"),
-                (FitMode::Center, "Centrer"),
-            ],
-        );
-        if fit_changed {
-            if let Action::Wallpaper(action) = &mut app.store.profiles[app.selected].actions[index]
-            {
-                action.fit = fit.key().to_string();
+        match action.mode {
+            WallpaperMode::Image => {
+                if !matches!(action.source, ArtifactSource::Local { .. }) {
+                    widgets::hint(
+                        ui,
+                        &format!("Source actuelle : {}", action.source.describe()),
+                    );
+                }
+                changed |= widgets::image_picker(ui, &mut action.source);
+                ui.add_space(8.0);
+                let mut fit = FitMode::from_str(&action.fit);
+                if widgets::segmented(
+                    ui,
+                    &mut fit,
+                    &[
+                        (FitMode::Fill, "Remplir"),
+                        (FitMode::Fit, "Ajuster"),
+                        (FitMode::Stretch, "Étirer"),
+                        (FitMode::Center, "Centrer"),
+                    ],
+                ) {
+                    action.fit = fit.key().to_string();
+                    changed = true;
+                }
             }
-            changed = true;
+            WallpaperMode::Solid => {
+                changed |= widgets::color_field(ui, "Couleur", &mut action.color);
+                widgets::hint(
+                    ui,
+                    "Une image 1920 × 1080 est générée localement lors de l'installation.",
+                );
+            }
+            WallpaperMode::Gradient => {
+                changed |= widgets::color_field(ui, "Début", &mut action.gradient_start);
+                changed |= widgets::color_field(ui, "Fin", &mut action.gradient_end);
+                ui.add_space(4.0);
+                changed |= ui
+                    .add(
+                        egui::Slider::new(&mut action.gradient_angle, 0.0..=360.0)
+                            .suffix("°")
+                            .text("Angle"),
+                    )
+                    .changed();
+                widgets::hint(
+                    ui,
+                    "Le dégradé est rendu localement, aucun fichier à emporter.",
+                );
+            }
         }
     });
 
@@ -254,17 +279,15 @@ fn wallpaper_card(app: &mut App, ui: &mut Ui) {
     }
 }
 
-fn field_frame<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> R {
-    egui::Frame::new()
-        .fill(theme::BG)
-        .stroke(Stroke::new(1.0_f32, theme::BORDER))
-        .corner_radius(theme::control_radius())
-        .inner_margin(Margin::symmetric(10, 0))
-        .show(ui, add)
-        .inner
-}
-
-fn wallpaper_preview(ui: &mut Ui, height: f32) {
+fn wallpaper_preview(
+    ui: &mut Ui,
+    height: f32,
+    mode: WallpaperMode,
+    color: &str,
+    start: &str,
+    end: &str,
+    angle: f32,
+) {
     let width = ui.available_width();
     let (rect, _) = ui.allocate_exact_size(Vec2::new(width, height), Sense::hover());
     if !ui.is_rect_visible(rect) {
@@ -275,9 +298,52 @@ fn wallpaper_preview(ui: &mut Ui, height: f32) {
     painter.rect_filled(rect, theme::card_radius(), theme::CONSOLE);
     let inner = rect.shrink(1.0);
     let radius = theme::RADIUS_CARD as f32;
-    let blue = Color32::from_rgb(0x1B, 0x23, 0x2F);
-    let dark = Color32::from_rgb(0x0F, 0x11, 0x15);
-    let orange = Color32::from_rgb(0x39, 0x1A, 0x0C);
+
+    if mode == WallpaperMode::Solid {
+        let fill = crate::core::util::parse_hex_color(color)
+            .map(|[r, g, b]| Color32::from_rgb(r, g, b))
+            .unwrap_or(theme::SURFACE);
+        painter.rect_filled(inner, radius, fill);
+        painter.rect_stroke(
+            rect,
+            theme::card_radius(),
+            Stroke::new(1.0_f32, theme::BORDER),
+            StrokeKind::Inside,
+        );
+        return;
+    }
+
+    let (start, end) = if mode == WallpaperMode::Gradient {
+        let parse = |hex: &str, fallback: Color32| {
+            crate::core::util::parse_hex_color(hex)
+                .map(|[r, g, b]| Color32::from_rgb(r, g, b))
+                .unwrap_or(fallback)
+        };
+        (parse(start, theme::SURFACE), parse(end, theme::ACCENT))
+    } else {
+        (
+            Color32::from_rgb(0x1B, 0x23, 0x2F),
+            Color32::from_rgb(0x39, 0x1A, 0x0C),
+        )
+    };
+
+    let (dx, dy) = if mode == WallpaperMode::Gradient {
+        let radians = angle.to_radians();
+        (radians.cos(), radians.sin())
+    } else {
+        (0.765, 0.26)
+    };
+    let mut min = f32::INFINITY;
+    let mut max = f32::NEG_INFINITY;
+    for v in [0.0_f32, 1.0] {
+        for u in [0.0_f32, 1.0] {
+            let projection = u * dx + v * dy;
+            min = min.min(projection);
+            max = max.max(projection);
+        }
+    }
+    let span = (max - min).max(f32::EPSILON);
+
     let cols = 64;
     let rows = 48;
     for row in 0..rows {
@@ -292,11 +358,17 @@ fn wallpaper_preview(ui: &mut Ui, height: f32) {
             let x1 = left + (right - left) * (col + 1) as f32 / cols as f32;
             let tx = (((x0 + x1) * 0.5) - inner.left()) / inner.width();
             let ty = (cy - inner.top()) / inner.height();
-            let t = (tx * 0.765 + ty * 0.26 - 0.045).clamp(0.0, 1.0);
-            let color = if t < 0.5 {
-                theme::blend(blue, dark, t * 2.0)
+            let t = if mode == WallpaperMode::Gradient {
+                ((tx * dx + ty * dy) - min) / span
             } else {
-                theme::blend(dark, orange, (t - 0.5) * 2.0)
+                (tx * 0.765 + ty * 0.26 - 0.045).clamp(0.0, 1.0)
+            };
+            let color = if mode == WallpaperMode::Gradient {
+                theme::blend(start, end, t)
+            } else if t < 0.5 {
+                theme::blend(start, Color32::from_rgb(0x0F, 0x11, 0x15), t * 2.0)
+            } else {
+                theme::blend(Color32::from_rgb(0x0F, 0x11, 0x15), end, (t - 0.5) * 2.0)
             };
             painter.rect_filled(
                 Rect::from_min_max(Pos2::new(x0, y0), Pos2::new(x1, y1)),
@@ -439,441 +511,4 @@ fn toggle_row(ui: &mut Ui, label: &str, value: &mut bool) -> bool {
         },
     );
     changed
-}
-
-// ---------------------------------------------------------------------------
-// Bottom panel: dotfiles + commands
-// ---------------------------------------------------------------------------
-
-fn bottom_panel(app: &mut App, ui: &mut Ui) {
-    egui::Frame::new()
-        .fill(theme::SURFACE)
-        .stroke(Stroke::new(1.0_f32, theme::BORDER))
-        .corner_radius(theme::card_radius())
-        .inner_margin(Margin::same(16))
-        .show(ui, |ui| {
-            ui.set_min_height(PANEL_INNER_HEIGHT);
-            ui.spacing_mut().item_spacing.y = 0.0;
-            let gutter = 15.5;
-            let left_width = ((ui.available_width() - gutter) * 0.4364).max(260.0);
-            ui.horizontal_top(|ui| {
-                ui.spacing_mut().item_spacing.x = 0.0;
-                ui.allocate_ui_with_layout(
-                    Vec2::new(left_width, PANEL_INNER_HEIGHT),
-                    Layout::top_down(Align::Min),
-                    |ui| {
-                        ui.set_width(left_width);
-                        ui.set_min_height(PANEL_INNER_HEIGHT);
-                        dotfiles_section(app, ui);
-                    },
-                );
-                ui.add_space(gutter);
-                let right = ui.available_width();
-                ui.allocate_ui_with_layout(
-                    Vec2::new(right, PANEL_INNER_HEIGHT),
-                    Layout::top_down(Align::Min),
-                    |ui| {
-                        ui.set_width(right);
-                        ui.set_min_height(PANEL_INNER_HEIGHT);
-                        commands_section(app, ui);
-                    },
-                );
-            });
-        });
-}
-
-// ---------------------------------------------------------------------------
-// Dotfiles
-// ---------------------------------------------------------------------------
-
-fn dotfiles_section(app: &mut App, ui: &mut Ui) {
-    let mut add = false;
-    let width = ui.available_width();
-    let (head, _) = ui.allocate_exact_size(Vec2::new(width, 36.0), Sense::hover());
-    if ui.is_rect_visible(head) {
-        ui.painter().text(
-            Pos2::new(head.left(), head.top() + 13.5),
-            Align2::LEFT_CENTER,
-            "Dotfiles à copier",
-            theme::card_title_font(),
-            theme::TEXT,
-        );
-    }
-    {
-        let cx = head.right() - 42.0;
-        let button = Rect::from_min_max(
-            Pos2::new(cx - 32.0, head.top()),
-            Pos2::new(cx + 32.0, head.top() + 34.0),
-        );
-        let response = ui.interact(button, ui.id().with("add-dotfile"), Sense::click());
-        let color = if response.hovered() {
-            theme::ACCENT
-        } else {
-            theme::MUTED
-        };
-        if ui.is_rect_visible(button) {
-            let painter = ui.painter();
-            widgets::paint_icon(
-                painter,
-                Rect::from_center_size(Pos2::new(cx, head.top() + 10.5), Vec2::splat(12.0)),
-                Icon::Plus,
-                color,
-                1.5,
-            );
-            painter.text(
-                Pos2::new(cx, head.top() + 27.0),
-                Align2::CENTER_CENTER,
-                "Fichier",
-                theme::small_font(),
-                color,
-            );
-        }
-        if response.clicked() {
-            add = true;
-        }
-        if response.hovered() {
-            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
-        }
-    }
-
-    let indices: Vec<usize> = app.store.profiles[app.selected]
-        .actions
-        .iter()
-        .enumerate()
-        .filter_map(|(index, action)| matches!(action, Action::FileCopy(_)).then_some(index))
-        .collect();
-
-    let mut changed = false;
-    let mut remove = None;
-
-    egui::ScrollArea::vertical()
-        .id_salt("system_dotfiles_scroll")
-        .min_scrolled_height(280.0)
-        .max_height(295.0)
-        .auto_shrink([false, false])
-        .show(ui, |ui| {
-            ui.spacing_mut().item_spacing.y = 0.0;
-            if indices.is_empty() {
-                widgets::hint(
-                    ui,
-                    "Aucun dotfile. Ajoutez un fichier à copier sur la machine cible.",
-                );
-                return;
-            }
-            for index in indices {
-                let path = {
-                    let action = &app.store.profiles[app.selected].actions[index];
-                    if let Action::FileCopy(FileCopyAction { source, .. }) = action {
-                        source.local_path().unwrap_or("").to_string()
-                    } else {
-                        continue;
-                    }
-                };
-                let mut new_path = path.clone();
-                let exists = !new_path.trim().is_empty()
-                    && crate::core::util::expand_home(&new_path).exists();
-
-                let frame = egui::Frame::new()
-                    .fill(theme::BG)
-                    .stroke(Stroke::new(1.0_f32, theme::BORDER))
-                    .corner_radius(theme::control_radius())
-                    .inner_margin(Margin {
-                        left: 14,
-                        right: 20,
-                        top: 7,
-                        bottom: 7,
-                    })
-                    .show(ui, |ui| {
-                        let width = ui.available_width();
-                        ui.allocate_ui_with_layout(
-                            Vec2::new(width, TITLE_ROW),
-                            Layout::left_to_right(Align::Center),
-                            |ui| {
-                                ui.set_width(width);
-                                ui.spacing_mut().item_spacing.x = 6.0;
-                                ui.spacing_mut().item_spacing.y = 0.0;
-                                let text_width = (ui.available_width() - 42.0).max(60.0);
-                                ui.add_sized(
-                                    Vec2::new(text_width, TITLE_ROW),
-                                    TextEdit::singleline(&mut new_path)
-                                        .frame(false)
-                                        .font(theme::mono(12.0))
-                                        .margin(Margin::ZERO)
-                                        .text_color(theme::TEXT)
-                                        .hint_text("~/.gitconfig"),
-                                );
-                                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                    widgets::ready_badge(ui, exists);
-                                });
-                            },
-                        );
-                    });
-
-                let line = frame.response.rect;
-                let close_rect = Rect::from_min_size(
-                    Pos2::new(line.right() - 16.0, line.center().y - 7.0),
-                    Vec2::splat(14.0),
-                );
-                let close = ui.interact(
-                    close_rect,
-                    ui.id().with(("file-del", index)),
-                    Sense::click(),
-                );
-                if close.hovered() {
-                    let painter = ui.painter();
-                    let mark = close_rect.shrink(3.0);
-                    painter.line_segment(
-                        [mark.left_top(), mark.right_bottom()],
-                        Stroke::new(1.4_f32, theme::ERROR),
-                    );
-                    painter.line_segment(
-                        [mark.right_top(), mark.left_bottom()],
-                        Stroke::new(1.4_f32, theme::ERROR),
-                    );
-                    ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
-                }
-                if close.clicked() {
-                    remove = Some(index);
-                }
-
-                if new_path != path {
-                    if let Action::FileCopy(action) =
-                        &mut app.store.profiles[app.selected].actions[index]
-                    {
-                        action.source = if new_path.trim().is_empty() {
-                            ArtifactSource::None
-                        } else {
-                            ArtifactSource::Local { path: new_path }
-                        };
-                    }
-                    changed = true;
-                }
-
-                ui.add_space(9.0);
-            }
-        });
-
-    if changed {
-        mark_dirty(app);
-    }
-    if let Some(index) = remove {
-        app.store.profiles[app.selected].actions.remove(index);
-        mark_dirty(app);
-    }
-    if add {
-        app.store.profiles[app.selected]
-            .actions
-            .push(Action::default_for(ActionKind::FileCopy));
-        mark_dirty(app);
-    }
-}
-
-// ---------------------------------------------------------------------------
-// Post-install commands
-// ---------------------------------------------------------------------------
-
-fn commands_section(app: &mut App, ui: &mut Ui) {
-    let mut add = false;
-    let width = ui.available_width();
-    let (head, _) = ui.allocate_exact_size(Vec2::new(width, TITLE_ROW), Sense::hover());
-    if ui.is_rect_visible(head) {
-        ui.painter().text(
-            Pos2::new(head.left(), head.center().y),
-            Align2::LEFT_CENTER,
-            "Commandes post-install",
-            theme::card_title_font(),
-            theme::TEXT,
-        );
-    }
-    {
-        let button = Rect::from_min_max(
-            Pos2::new(head.right() - 96.0, head.top()),
-            head.right_bottom(),
-        );
-        let response = ui.interact(button, ui.id().with("add-command"), Sense::click());
-        if ui.is_rect_visible(button) {
-            ui.painter().text(
-                Pos2::new(button.right(), button.center().y),
-                Align2::RIGHT_CENTER,
-                "+  Commande",
-                theme::small_font(),
-                if response.hovered() {
-                    theme::ACCENT
-                } else {
-                    theme::MUTED
-                },
-            );
-        }
-        if response.clicked() {
-            add = true;
-        }
-        if response.hovered() {
-            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
-        }
-    }
-    ui.add_space(8.5);
-
-    let indices: Vec<usize> = app.store.profiles[app.selected]
-        .actions
-        .iter()
-        .enumerate()
-        .filter_map(|(index, action)| {
-            matches!(action, Action::Command(_) | Action::Script(_)).then_some(index)
-        })
-        .collect();
-
-    let mut remove = None;
-    let mut edit = None;
-
-    egui::Frame::new()
-        .fill(theme::CONSOLE)
-        .stroke(Stroke::new(1.0_f32, theme::BORDER))
-        .corner_radius(theme::card_radius())
-        .inner_margin(Margin::same(12))
-        .show(ui, |ui| {
-            ui.set_min_height(278.0);
-            egui::ScrollArea::vertical()
-                .id_salt("system_commands_scroll")
-                .min_scrolled_height(260.0)
-                .max_height(278.0)
-                .auto_shrink([false, false])
-                .show(ui, |ui| {
-                    ui.spacing_mut().item_spacing.y = 0.0;
-                    if indices.is_empty() {
-                        ui.label(
-                            RichText::new("# aucune commande post-install")
-                                .font(theme::mono(11.0))
-                                .color(theme::MUTED),
-                        );
-                    }
-                    for (line, index) in indices.iter().enumerate() {
-                        let action = &app.store.profiles[app.selected].actions[*index];
-                        let (row_edit, row_remove) = command_row(ui, action, line + 1, *index);
-                        if row_edit {
-                            edit = Some(*index);
-                        }
-                        if row_remove {
-                            remove = Some(*index);
-                        }
-                    }
-                });
-        });
-
-    if add {
-        app.store.profiles[app.selected]
-            .actions
-            .push(Action::default_for(ActionKind::Command));
-        mark_dirty(app);
-    }
-    if let Some(index) = remove {
-        app.store.profiles[app.selected].actions.remove(index);
-        mark_dirty(app);
-    }
-    if let Some(index) = edit {
-        edit_in_editor(app, index);
-    }
-}
-
-fn command_row(ui: &mut Ui, action: &Action, number: usize, index: usize) -> (bool, bool) {
-    let width = ui.available_width();
-    let (rect, response) = ui.allocate_exact_size(Vec2::new(width, 20.0), Sense::click());
-    let close_rect = Rect::from_min_size(
-        Pos2::new(rect.right() - 14.0, rect.center().y - 7.0),
-        Vec2::splat(14.0),
-    );
-    let close = ui.interact(close_rect, ui.id().with(("cmd-del", index)), Sense::click());
-
-    let mut edit = false;
-    let mut remove = false;
-
-    if ui.is_rect_visible(rect) {
-        let (program, rest) = split_command(action);
-        let index_font = theme::mono(10.5);
-        let font = theme::mono(11.5);
-        let index_color = Color32::from_rgb(0x5A, 0x62, 0x70);
-        let index_text = format!("{number}");
-        let index_width = ui.fonts(|fonts| {
-            fonts
-                .layout_no_wrap(index_text.clone(), index_font.clone(), index_color)
-                .size()
-                .x
-        });
-        let program_width = ui.fonts(|fonts| {
-            fonts
-                .layout_no_wrap(program.clone(), font.clone(), theme::CYAN)
-                .size()
-                .x
-        });
-        let painter = ui.painter();
-        painter.text(
-            Pos2::new(rect.left(), rect.center().y),
-            Align2::LEFT_CENTER,
-            &index_text,
-            index_font,
-            index_color,
-        );
-        let program_x = rect.left() + index_width + 6.0;
-        painter.text(
-            Pos2::new(program_x, rect.center().y),
-            Align2::LEFT_CENTER,
-            &program,
-            font.clone(),
-            theme::CYAN,
-        );
-        if !rest.is_empty() {
-            painter.text(
-                Pos2::new(program_x + program_width + 5.0, rect.center().y),
-                Align2::LEFT_CENTER,
-                &rest,
-                font,
-                theme::TEXT,
-            );
-        }
-        if close.hovered() {
-            let mark = close_rect.shrink(3.0);
-            painter.line_segment(
-                [mark.left_top(), mark.right_bottom()],
-                Stroke::new(1.4_f32, theme::ERROR),
-            );
-            painter.line_segment(
-                [mark.right_top(), mark.left_bottom()],
-                Stroke::new(1.4_f32, theme::ERROR),
-            );
-        }
-    }
-
-    if close.clicked() {
-        remove = true;
-    } else if response.clicked() && !close.contains_pointer() {
-        edit = true;
-    }
-    if response.hovered() || close.hovered() {
-        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
-    }
-
-    (edit, remove)
-}
-
-fn split_command(action: &Action) -> (String, String) {
-    match action {
-        Action::Command(CommandAction { program, args, .. }) => (program.clone(), args.join(" ")),
-        Action::Script(script) => {
-            let line = script
-                .inline
-                .lines()
-                .find(|l| !l.trim().is_empty())
-                .unwrap_or("")
-                .trim()
-                .to_string();
-            if line.is_empty() {
-                (script.source.describe(), String::new())
-            } else {
-                let mut parts = line.splitn(2, char::is_whitespace);
-                let program = parts.next().unwrap_or("").to_string();
-                let rest = parts.next().unwrap_or("").to_string();
-                (program, rest)
-            }
-        }
-        _ => (widgets::action_command(action), String::new()),
-    }
 }

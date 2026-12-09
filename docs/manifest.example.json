@@ -50,6 +50,7 @@
         "enabled": true,
         "elevated": false,
         "note": "",
+        "mode": "image",
         "source": {
           "type": "bundled",
           "path": "assets/wallpaper.png"

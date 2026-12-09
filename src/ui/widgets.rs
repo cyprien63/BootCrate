@@ -3,7 +3,7 @@
 //! Every icon is painted with `egui` shapes so the interface has the same
 //! iconography on Windows and Linux without depending on an emoji font.
 
-use crate::model::{Action, ActionRunState, ArtifactSource};
+use crate::model::{Action, ActionRunState, ArtifactSource, WallpaperMode};
 use crate::ui::theme;
 use eframe::egui::{
     self, Align, Align2, Color32, CornerRadius, FontId, Frame, Layout, Margin, Pos2, Rect,
@@ -1111,6 +1111,74 @@ pub fn pick_file(extensions: &[&str]) -> Option<String> {
     dialog
         .pick_file()
         .map(|path| path.to_string_lossy().to_string())
+}
+
+/// Segmented control for the wallpaper mode (image / solid colour / gradient).
+pub fn wallpaper_mode_selector(ui: &mut Ui, mode: &mut WallpaperMode) -> bool {
+    let options = WallpaperMode::ALL.map(|mode| (mode, mode.label()));
+    segmented(ui, mode, &options)
+}
+
+/// Colour swatch button (`#RRGGBB`) followed by the current value.
+pub fn color_field(ui: &mut Ui, label: &str, hex: &mut String) -> bool {
+    let mut rgb = crate::core::util::parse_hex_color(hex).unwrap_or([0x1B, 0x23, 0x2F]);
+    let mut changed = false;
+    ui.horizontal(|ui| {
+        ui.label(
+            RichText::new(label)
+                .font(theme::small_font())
+                .color(theme::MUTED),
+        );
+        if ui.color_edit_button_srgb(&mut rgb).changed() {
+            *hex = format!("#{:02X}{:02X}{:02X}", rgb[0], rgb[1], rgb[2]);
+            changed = true;
+        }
+        ui.label(
+            RichText::new(hex.to_uppercase())
+                .font(theme::mono(11.0))
+                .color(theme::TEXT),
+        );
+    });
+    changed
+}
+
+/// Import button for a local wallpaper image. Selecting the file opens the
+/// native file explorer (same behaviour as the installer import button).
+pub fn image_picker(ui: &mut Ui, source: &mut ArtifactSource) -> bool {
+    const IMAGE_EXTENSIONS: &[&str] = &["png", "jpg", "jpeg", "webp"];
+    let path = source.local_path().unwrap_or("").to_string();
+    let has_file = !path.trim().is_empty();
+    let name = std::path::Path::new(&path)
+        .file_name()
+        .map(|name| name.to_string_lossy().to_string())
+        .unwrap_or_default();
+    let mut changed = false;
+    ui.horizontal_wrapped(|ui| {
+        let label = if has_file {
+            format!("Changer d'image…  ({name})")
+        } else {
+            "Choisir une image…".to_string()
+        };
+        if ui
+            .add(theme::secondary_button(label).min_size(Vec2::new(200.0, 30.0)))
+            .clicked()
+        {
+            if let Some(file) = pick_file(IMAGE_EXTENSIONS) {
+                *source = ArtifactSource::Local { path: file };
+                changed = true;
+            }
+        }
+        if has_file && ui.small_button("Effacer").clicked() {
+            *source = ArtifactSource::Local {
+                path: String::new(),
+            };
+            changed = true;
+        }
+    });
+    if has_file {
+        hint(ui, &path);
+    }
+    changed
 }
 
 /// Source picker shared by every action that carries an `ArtifactSource`.
