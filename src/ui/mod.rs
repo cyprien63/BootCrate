@@ -51,13 +51,22 @@ pub fn show(app: &mut App, ctx: &egui::Context) {
                 .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::VisibleWhenNeeded)
                 .show(ui, |ui| {
                     ui.set_width(ui.available_width());
-                    match app.tab {
-                        Tab::Editor => editor::show(app, ui),
-                        Tab::System => system::show(app, ui),
-                        Tab::Export => export::show(app, ui),
-                        Tab::Install => install::show(app, ui),
-                        Tab::Github => github::show(app, ui),
-                    }
+                    let t = widgets::ease_out_cubic(ctx.animate_bool_with_time(
+                        egui::Id::new(("bootcrate_page_fade", app.tab.number())),
+                        true,
+                        0.22,
+                    ));
+                    ui.add_space((1.0 - t) * 8.0);
+                    ui.scope(|ui| {
+                        ui.multiply_opacity(t);
+                        match app.tab {
+                            Tab::Editor => editor::show(app, ui),
+                            Tab::System => system::show(app, ui),
+                            Tab::Export => export::show(app, ui),
+                            Tab::Install => install::show(app, ui),
+                            Tab::Github => github::show(app, ui),
+                        }
+                    });
                     ui.add_space(24.0);
                 });
         });
@@ -193,38 +202,49 @@ fn profile_selector(app: &mut App, ui: &mut Ui, rect: Rect) {
         .map(|profile| profile.name.clone())
         .collect();
     let current = widgets::truncate(&app.current_profile().name, 27);
+    let popup_id = ui.id().with("profile_popup");
     let response = ui.interact(rect, ui.id().with("profile_selector"), Sense::click());
+    let ctx = ui.ctx().clone();
+    let hover = widgets::ease_out_cubic(ctx.animate_bool_with_time(
+        response.id.with("profile_hover"),
+        response.hovered(),
+        0.13,
+    ));
+    let open = widgets::ease_out_cubic(ctx.animate_bool_with_time(
+        response.id.with("profile_open"),
+        ctx.memory(|memory| memory.is_popup_open(popup_id)),
+        0.18,
+    ));
+    if response.hovered() {
+        ctx.set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
     if ui.is_rect_visible(rect) {
         let painter = ui.painter();
+        if hover > 0.01 {
+            painter.rect_filled(
+                rect.expand2(Vec2::new(5.0, 1.0)),
+                control_radius(),
+                theme::tint(theme::CARD_ALT, (190.0 * hover) as u8),
+            );
+        }
         painter.text(
             Pos2::new(rect.left(), rect.center().y),
             Align2::LEFT_CENTER,
             current,
             semibold(14.0),
-            TEXT,
+            theme::blend(TEXT, WHITE, hover),
         );
         let chevron = Pos2::new(rect.right() - 6.0, rect.center().y);
-        let stroke = Stroke::new(1.4_f32, MUTED);
-        painter.line_segment(
-            [
-                Pos2::new(chevron.x - 4.0, chevron.y - 2.0),
-                Pos2::new(chevron.x, chevron.y + 2.0),
-            ],
-            stroke,
-        );
-        painter.line_segment(
-            [
-                Pos2::new(chevron.x, chevron.y + 2.0),
-                Pos2::new(chevron.x + 4.0, chevron.y - 2.0),
-            ],
-            stroke,
-        );
-    }
-    if response.hovered() {
-        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+        let stroke = Stroke::new(1.4_f32, theme::blend(MUTED, ACCENT, open.max(hover * 0.6)));
+        let angle = std::f32::consts::PI * open;
+        let rotate = |x: f32, y: f32| {
+            let (sin, cos) = angle.sin_cos();
+            Pos2::new(chevron.x + x * cos - y * sin, chevron.y + x * sin + y * cos)
+        };
+        painter.line_segment([rotate(-4.0, -2.0), rotate(0.0, 2.0)], stroke);
+        painter.line_segment([rotate(0.0, 2.0), rotate(4.0, -2.0)], stroke);
     }
 
-    let popup_id = ui.id().with("profile_popup");
     if response.clicked() {
         ui.memory_mut(|memory| memory.toggle_popup(popup_id));
     }
@@ -387,7 +407,17 @@ fn job_indicator(app: &mut App, ui: &mut Ui, label: String, started: Instant) {
     );
     ui.put(spinner, egui::Spinner::new().size(12.0));
     if app.job.is_some() {
-        ui.ctx().request_repaint_after(Duration::from_millis(250));
+        // Thin indeterminate bar sliding along the bottom of the card.
+        let phase = (ui.input(|input| input.time) as f32 * 0.8) % 1.0;
+        let bar_w = rect.width() * 0.38;
+        let x = rect.left() - bar_w + (rect.width() + bar_w) * phase;
+        let bar = Rect::from_min_size(Pos2::new(x, rect.bottom() - 2.0), Vec2::new(bar_w, 2.0));
+        ui.painter().with_clip_rect(rect).rect_filled(
+            bar,
+            CornerRadius::same(1),
+            theme::tint(ACCENT, 190),
+        );
+        ui.ctx().request_repaint_after(Duration::from_millis(33));
     }
 }
 
@@ -397,33 +427,58 @@ fn nav(app: &mut App, ui: &mut Ui) {
         let selected = app.tab == tab;
         let (rect, response) =
             ui.allocate_exact_size(Vec2::new(ui.available_width(), 39.0), Sense::click());
-        let hovered = response.hovered();
+        let ctx = ui.ctx().clone();
+        let hover = widgets::ease_out_cubic(ctx.animate_bool_with_time(
+            response.id.with("nav_hover"),
+            response.hovered(),
+            0.13,
+        ));
+        let active = widgets::ease_out_cubic(ctx.animate_bool_with_time(
+            response.id.with("nav_selected"),
+            selected,
+            0.2,
+        ));
+        if response.hovered() {
+            ctx.set_cursor_icon(egui::CursorIcon::PointingHand);
+        }
         if ui.is_rect_visible(rect) {
             let painter = ui.painter();
             let body = Rect::from_min_max(
                 Pos2::new(rect.left() + 3.0, rect.top()),
                 Pos2::new(rect.right(), rect.bottom()),
             );
-            if selected {
-                painter.rect_filled(body, control_radius(), HOVER);
-                let bar = Rect::from_min_size(rect.min, Vec2::new(3.0, rect.height()));
-                painter.rect_filled(bar, CornerRadius::same(2), ACCENT);
-            } else if hovered {
-                painter.rect_filled(body, control_radius(), Color32::from_rgb(0x1B, 0x1F, 0x27));
+            if hover > 0.01 || active > 0.01 {
+                let fill = crate::ui::theme::blend(
+                    crate::ui::theme::blend(SURFACE, Color32::from_rgb(0x1B, 0x1F, 0x27), hover),
+                    HOVER,
+                    active,
+                );
+                painter.rect_filled(body, control_radius(), fill);
+            }
+            if active > 0.01 {
+                let bar = Rect::from_center_size(
+                    Pos2::new(rect.left() + 1.5, rect.center().y),
+                    Vec2::new(3.0, rect.height() * active),
+                );
+                painter.rect_filled(
+                    bar,
+                    CornerRadius::same(2),
+                    theme::tint(ACCENT, (255.0 * active) as u8),
+                );
             }
             painter.text(
                 Pos2::new(rect.left() + 12.0, rect.center().y),
                 Align2::LEFT_CENTER,
                 tab.number(),
                 mono(11.0),
-                if selected { ACCENT } else { MUTED },
+                theme::blend(MUTED, ACCENT, active.max(hover * 0.35)),
             );
             painter.text(
                 Pos2::new(rect.left() + 32.0, rect.center().y),
                 Align2::LEFT_CENTER,
                 tab.label(),
                 body_font(),
-                if selected { WHITE } else { MUTED },
+                theme::blend(MUTED, WHITE, active.max(hover * 0.55)),
             );
         }
         if response.clicked() {
@@ -437,20 +492,39 @@ fn github_footer(app: &mut App, ui: &mut Ui) {
         || (!app.github.owner.trim().is_empty() && !app.github.repo.trim().is_empty());
     let (rect, response) =
         ui.allocate_exact_size(Vec2::new(ui.available_width(), 40.0), Sense::click());
+    let ctx = ui.ctx().clone();
+    let hover = widgets::ease_out_cubic(ctx.animate_bool_with_time(
+        response.id.with("footer_hover"),
+        response.hovered(),
+        0.13,
+    ));
+    let active = widgets::ease_out_cubic(ctx.animate_bool_with_time(
+        response.id.with("footer_active"),
+        app.tab == Tab::Github,
+        0.2,
+    ));
+    if response.hovered() {
+        ctx.set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
     if ui.is_rect_visible(rect) {
         let painter = ui.painter();
-        let fill = if app.tab == Tab::Github {
-            HOVER
-        } else if response.hovered() {
-            Color32::from_rgb(0x1B, 0x1F, 0x27)
-        } else {
-            CARD
-        };
+        let fill = crate::ui::theme::blend(
+            crate::ui::theme::blend(CARD, Color32::from_rgb(0x1B, 0x1F, 0x27), hover),
+            HOVER,
+            active,
+        );
         painter.rect_filled(rect, control_radius(), fill);
         painter.rect_stroke(
             rect,
             control_radius(),
-            Stroke::new(1.0_f32, BORDER),
+            Stroke::new(
+                1.0_f32,
+                crate::ui::theme::blend(
+                    BORDER,
+                    crate::ui::theme::blend(BORDER, ACCENT, 0.55),
+                    active.max(hover * 0.5),
+                ),
+            ),
             StrokeKind::Inside,
         );
         painter.circle_filled(
@@ -499,10 +573,12 @@ fn toast(app: &App, ctx: &egui::Context) {
         return;
     };
     let color = level_color(toast.level);
+    let t = widgets::ease_out_cubic((toast.at.elapsed().as_secs_f32() / 0.22).min(1.0));
     egui::Area::new("bootcrate_toast".into())
-        .anchor(Align2::RIGHT_TOP, Vec2::new(-20.0, 18.0))
+        .anchor(Align2::RIGHT_TOP, Vec2::new(-20.0 - (1.0 - t) * 24.0, 18.0))
         .order(egui::Order::Foreground)
         .show(ctx, |ui| {
+            ui.multiply_opacity(t);
             Frame::new()
                 .fill(CARD)
                 .stroke(Stroke::new(1.0_f32, color))

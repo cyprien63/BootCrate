@@ -511,49 +511,15 @@ fn summary_bar(app: &mut App, ui: &mut Ui) {
 
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     let busy = app.is_busy();
-                    let (rect, response) =
-                        ui.allocate_exact_size(Vec2::new(197.0, 44.0), Sense::click());
-                    if ui.is_rect_visible(rect) {
-                        let painter = ui.painter();
-                        let fill = if busy {
-                            theme::CARD_ALT
-                        } else if response.hovered() {
-                            theme::blend(theme::ACCENT, theme::WHITE, 0.08)
-                        } else {
-                            theme::ACCENT
-                        };
-                        painter.rect_filled(rect, theme::control_radius(), fill);
-                        let color = if busy { theme::MUTED } else { theme::BG };
-                        let center = rect.center();
-                        if busy {
-                            painter.text(
-                                center,
-                                Align2::CENTER_CENTER,
-                                "Export en cours…",
-                                theme::semibold(13.0),
-                                color,
-                            );
-                        } else {
-                            painter.text(
-                                Pos2::new(center.x, center.y - 9.0),
-                                Align2::CENTER_CENTER,
-                                "Générer l'archive",
-                                theme::semibold(13.0),
-                                color,
-                            );
-                            painter.text(
-                                Pos2::new(center.x, center.y + 8.0),
-                                Align2::CENTER_CENTER,
-                                ".tar.zst",
-                                theme::semibold(13.0),
-                                color,
-                            );
-                        }
-                    }
-                    if response.hovered() && !busy {
-                        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
-                    }
-                    if response.clicked() && !busy {
+                    let button = if busy {
+                        theme::accent_button("Export en cours…")
+                    } else {
+                        theme::accent_button("Générer l'archive").subtitle(".tar.zst")
+                    };
+                    if ui
+                        .add_enabled(!busy, button.min_size(Vec2::new(197.0, 44.0)))
+                        .clicked()
+                    {
                         app.start_export();
                     }
                     if app.export.last_output.is_some()

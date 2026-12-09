@@ -41,11 +41,22 @@ pub fn show(app: &mut App, ctx: &egui::Context) {
                                     .show(ui, |ui| {
                                         progress(ui, app.onboarding.step);
                                         ui.add_space(18.0);
-                                        match app.onboarding.step {
-                                            0 => welcome(ui),
-                                            1 => workflow(ui),
-                                            _ => first_profile(app, ui),
-                                        }
+                                        let step = app.onboarding.step;
+                                        let t = ui.ctx().animate_bool_with_time(
+                                            ui.id().with(("onboarding_step", step)),
+                                            true,
+                                            0.26,
+                                        );
+                                        let t = widgets::ease_out_cubic(t);
+                                        ui.add_space((1.0 - t) * 12.0);
+                                        ui.scope(|ui| {
+                                            ui.multiply_opacity(0.15 + 0.85 * t);
+                                            match step {
+                                                0 => welcome(ui),
+                                                1 => workflow(ui),
+                                                _ => first_profile(app, ui),
+                                            }
+                                        });
                                         ui.add_space(20.0);
                                         navigation(app, ui);
                                     });
@@ -102,6 +113,22 @@ fn brand(ui: &mut Ui) {
 }
 
 fn progress(ui: &mut Ui, step: usize) {
+    let (track, track_response) =
+        ui.allocate_exact_size(Vec2::new(ui.available_width(), 3.0), Sense::hover());
+    let target = (step + 1) as f32 / STEPS.len() as f32;
+    let filled = ui
+        .ctx()
+        .animate_value_with_time(track_response.id.with("line"), target, 0.32);
+    if ui.is_rect_visible(track) {
+        let painter = ui.painter();
+        painter.rect_filled(track, CornerRadius::same(2), theme::CARD_ALT);
+        if filled > 0.0 {
+            let mut done = track;
+            done.set_width(track.width() * filled.clamp(0.0, 1.0));
+            painter.rect_filled(done, CornerRadius::same(2), theme::ACCENT);
+        }
+    }
+    ui.add_space(11.0);
     ui.horizontal_wrapped(|ui| {
         ui.spacing_mut().item_spacing.x = 8.0;
         for (index, label) in STEPS.iter().enumerate() {

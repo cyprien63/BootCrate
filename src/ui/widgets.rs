@@ -409,22 +409,261 @@ pub fn paint_icon(painter: &egui::Painter, rect: Rect, icon: Icon, color: Color3
     }
 }
 
+// ---------------------------------------------------------------------------
+// Animated buttons
+// ---------------------------------------------------------------------------
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum ButtonStyle {
+    Accent,
+    Secondary,
+    Danger,
+}
+
+/// Hand-painted button with eased hover glow, colour transition and a short
+/// press animation. It keeps the same `ui.add(...)` / `ui.add_enabled(...)`
+/// API as the previous `egui::Button` helpers.
+pub struct AppButton {
+    text: String,
+    subtitle: Option<String>,
+    style: ButtonStyle,
+    min_size: Option<Vec2>,
+    selected: bool,
+}
+
+impl AppButton {
+    pub fn accent(text: impl Into<String>) -> Self {
+        Self {
+            text: text.into(),
+            subtitle: None,
+            style: ButtonStyle::Accent,
+            min_size: None,
+            selected: false,
+        }
+    }
+
+    pub fn secondary(text: impl Into<String>) -> Self {
+        Self {
+            text: text.into(),
+            subtitle: None,
+            style: ButtonStyle::Secondary,
+            min_size: None,
+            selected: false,
+        }
+    }
+
+    pub fn danger(text: impl Into<String>) -> Self {
+        Self {
+            text: text.into(),
+            subtitle: None,
+            style: ButtonStyle::Danger,
+            min_size: None,
+            selected: false,
+        }
+    }
+
+    pub fn min_size(mut self, size: Vec2) -> Self {
+        self.min_size = Some(size);
+        self
+    }
+
+    pub fn selected(mut self, selected: bool) -> Self {
+        self.selected = selected;
+        self
+    }
+
+    pub fn subtitle(mut self, subtitle: impl Into<String>) -> Self {
+        self.subtitle = Some(subtitle.into());
+        self
+    }
+}
+
+pub fn ease_out_cubic(t: f32) -> f32 {
+    let t = t.clamp(0.0, 1.0);
+    1.0 - (1.0 - t).powi(3)
+}
+
+impl egui::Widget for AppButton {
+    fn ui(self, ui: &mut Ui) -> Response {
+        let (font, text_base) = match self.style {
+            ButtonStyle::Accent if self.subtitle.is_some() => (theme::semibold(12.5), theme::BG),
+            ButtonStyle::Accent => (theme::semibold(14.0), theme::BG),
+            ButtonStyle::Secondary => (theme::body_font(), theme::TEXT),
+            ButtonStyle::Danger => (theme::body_font(), theme::ERROR),
+        };
+        let galley =
+            ui.fonts(|fonts| fonts.layout_no_wrap(self.text.clone(), font.clone(), text_base));
+        let subtitle_galley = self.subtitle.as_ref().map(|subtitle| {
+            ui.fonts(|fonts| fonts.layout_no_wrap(subtitle.clone(), theme::small_font(), text_base))
+        });
+        let padding = Vec2::new(14.0, 7.0);
+        let mut size = galley.size() + padding * 2.0;
+        if let Some(subtitle) = &subtitle_galley {
+            size.x = size.x.max(subtitle.size().x + padding.x * 2.0);
+            size.y = size.y.max(42.0);
+        }
+        if let Some(min) = self.min_size {
+            size = size.max(min);
+        }
+        let (rect, response) = ui.allocate_exact_size(size, Sense::click());
+        let enabled = ui.is_enabled();
+        let hovered = enabled && response.hovered();
+        let pressed = enabled && response.is_pointer_button_down_on();
+        let hover = ease_out_cubic(ui.ctx().animate_bool_with_time(
+            response.id.with("hover"),
+            hovered,
+            0.15,
+        ));
+        let press = ease_out_cubic(ui.ctx().animate_bool_with_time(
+            response.id.with("press"),
+            pressed,
+            0.06,
+        ));
+        if hovered {
+            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+        }
+
+        let (base_fill, hover_fill, press_fill, base_border, hover_border, text_color) =
+            match self.style {
+                ButtonStyle::Accent => (
+                    theme::ACCENT,
+                    theme::blend(theme::ACCENT, theme::WHITE, 0.13),
+                    theme::blend(theme::ACCENT, theme::BG, 0.22),
+                    Color32::TRANSPARENT,
+                    Color32::TRANSPARENT,
+                    theme::BG,
+                ),
+                ButtonStyle::Secondary => (
+                    theme::CARD_ALT,
+                    theme::blend(theme::CARD_ALT, theme::WHITE, 0.07),
+                    theme::blend(theme::CARD_ALT, theme::BG, 0.35),
+                    theme::BORDER,
+                    theme::blend(theme::BORDER, theme::ACCENT, 0.6),
+                    theme::TEXT,
+                ),
+                ButtonStyle::Danger => (
+                    theme::tint(theme::ERROR, 22),
+                    theme::tint(theme::ERROR, 46),
+                    theme::tint(theme::ERROR, 68),
+                    theme::tint(theme::ERROR, 90),
+                    theme::tint(theme::ERROR, 160),
+                    theme::ERROR,
+                ),
+            };
+
+        let base_fill = if self.selected && self.style == ButtonStyle::Secondary {
+            theme::blend(theme::CARD_ALT, theme::ACCENT, 0.18)
+        } else {
+            base_fill
+        };
+        let base_border = if self.selected && self.style == ButtonStyle::Secondary {
+            theme::blend(theme::BORDER, theme::ACCENT, 0.7)
+        } else {
+            base_border
+        };
+        let (fill, border, mut text_color) = if enabled {
+            (
+                theme::blend(
+                    theme::blend(base_fill, hover_fill, hover),
+                    press_fill,
+                    press,
+                ),
+                theme::blend(base_border, hover_border, hover.max(press)),
+                theme::blend(text_color, theme::WHITE, hover * 0.15),
+            )
+        } else {
+            (
+                theme::blend(base_fill, theme::BG, 0.55),
+                theme::blend(base_border, theme::BG, 0.4),
+                theme::blend(text_color, theme::MUTED, 0.5),
+            )
+        };
+        if self.style == ButtonStyle::Accent && enabled {
+            text_color = theme::BG;
+        }
+
+        let grow = 0.6 * hover - 0.9 * press;
+        let paint_rect = rect.expand(grow);
+        if ui.is_rect_visible(paint_rect) {
+            let painter = ui.painter();
+            if self.style == ButtonStyle::Accent && enabled {
+                let glow = paint_rect.expand(2.5 + 3.0 * hover);
+                painter.rect_filled(
+                    glow,
+                    CornerRadius::same(theme::RADIUS_CONTROL + 2),
+                    theme::tint(theme::ACCENT, (12.0 + 26.0 * hover) as u8),
+                );
+            }
+            painter.rect_filled(paint_rect, theme::control_radius(), fill);
+            if border != Color32::TRANSPARENT {
+                painter.rect_stroke(
+                    paint_rect,
+                    theme::control_radius(),
+                    Stroke::new(1.0_f32, border),
+                    StrokeKind::Inside,
+                );
+            }
+            if let Some(subtitle) = &self.subtitle {
+                painter.text(
+                    Pos2::new(paint_rect.center().x, paint_rect.center().y - 8.0),
+                    Align2::CENTER_CENTER,
+                    &self.text,
+                    font.clone(),
+                    text_color,
+                );
+                painter.text(
+                    Pos2::new(paint_rect.center().x, paint_rect.center().y + 7.0),
+                    Align2::CENTER_CENTER,
+                    subtitle,
+                    theme::small_font(),
+                    theme::tint(text_color, 190),
+                );
+            } else {
+                painter.text(
+                    paint_rect.center(),
+                    Align2::CENTER_CENTER,
+                    &self.text,
+                    font,
+                    text_color,
+                );
+            }
+        }
+        response
+    }
+}
+
 /// A square icon button with hover feedback.
 pub fn icon_button(ui: &mut Ui, icon: Icon, tooltip: &str, enabled: bool) -> Response {
     let size = 30.0;
     let (rect, response) = ui.allocate_exact_size(Vec2::splat(size), Sense::click());
     let active = ui.is_enabled();
+    let can_hover = response.hovered() && enabled && active;
+    let hover = ease_out_cubic(ui.ctx().animate_bool_with_time(
+        response.id.with("hover"),
+        can_hover,
+        0.14,
+    ));
+    let press = ease_out_cubic(ui.ctx().animate_bool_with_time(
+        response.id.with("press"),
+        can_hover && response.is_pointer_button_down_on(),
+        0.06,
+    ));
+    if can_hover {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
     if ui.is_rect_visible(rect) {
         let painter = ui.painter();
-        if response.hovered() && enabled && active {
-            painter.rect_filled(rect, theme::control_radius(), theme::HOVER);
+        if hover > 0.01 {
+            painter.rect_filled(
+                rect.expand(0.5 * hover - 0.8 * press),
+                theme::control_radius(),
+                theme::tint(theme::HOVER, (210.0 * hover) as u8),
+            );
         }
         let color = if !enabled || !active {
             theme::blend(theme::MUTED, theme::BG, 0.45)
-        } else if response.hovered() {
-            theme::ACCENT
         } else {
-            theme::MUTED
+            theme::blend(theme::MUTED, theme::ACCENT, hover)
         };
         paint_icon(painter, rect.shrink(8.0), icon, color, 1.6);
     }
@@ -438,24 +677,40 @@ pub fn icon_button(ui: &mut Ui, icon: Icon, tooltip: &str, enabled: bool) -> Res
 /// A 28 px circular icon button used on editor rows.
 pub fn row_icon_button(ui: &mut Ui, icon: Icon, tooltip: &str) -> Response {
     let (rect, response) = ui.allocate_exact_size(Vec2::splat(28.0), Sense::click());
+    let hovered = response.hovered();
+    let hover = ease_out_cubic(ui.ctx().animate_bool_with_time(
+        response.id.with("hover"),
+        hovered,
+        0.13,
+    ));
+    let press = ease_out_cubic(ui.ctx().animate_bool_with_time(
+        response.id.with("press"),
+        hovered && response.is_pointer_button_down_on(),
+        0.06,
+    ));
+    if hovered {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
     if ui.is_rect_visible(rect) {
         let painter = ui.painter();
-        let hovered = response.hovered();
         painter.circle(
             rect.center(),
-            13.5,
-            if hovered {
-                theme::CARD_ALT
-            } else {
-                theme::CARD
-            },
-            Stroke::new(1.0_f32, theme::BORDER),
+            13.5 + 0.8 * hover - 1.0 * press,
+            theme::blend(theme::CARD, theme::CARD_ALT, hover),
+            Stroke::new(
+                1.0_f32,
+                theme::blend(
+                    theme::BORDER,
+                    theme::blend(theme::BORDER, theme::ACCENT, 0.6),
+                    hover,
+                ),
+            ),
         );
         paint_icon(
             painter,
             rect.shrink(7.0),
             icon,
-            if hovered { theme::ACCENT } else { theme::MUTED },
+            theme::blend(theme::MUTED, theme::ACCENT, hover),
             1.5,
         );
     }
@@ -633,7 +888,13 @@ pub fn type_colors(label: &str) -> (Color32, Color32) {
 pub fn state_chip(ui: &mut Ui, state: ActionRunState) {
     let (color, text) = match state {
         ActionRunState::Pending => (theme::MUTED, "en attente"),
-        ActionRunState::Running => (theme::CYAN, "en cours…"),
+        ActionRunState::Running => {
+            let phase = (ui.input(|input| input.time) as f32 * 3.0).sin() * 0.5 + 0.5;
+            (
+                theme::blend(theme::CYAN, theme::WHITE, phase * 0.35),
+                "en cours…",
+            )
+        }
         ActionRunState::Ok => (theme::GREEN, "terminé"),
         ActionRunState::Failed => (theme::ERROR, "échec"),
         ActionRunState::Skipped => (theme::AMBER, "ignoré"),
@@ -702,7 +963,71 @@ pub fn search_field(ui: &mut Ui, text: &mut String, hint: &str, width: f32) -> R
     response.unwrap_or_else(|| ui.allocate_response(Vec2::ZERO, Sense::hover()))
 }
 
-/// Custom segmented control. Returns `true` when the selection changed.
+/// Rounded filter pill with an eased hover/selection transition.
+pub fn filter_chip(ui: &mut Ui, label: &str, selected: bool) -> Response {
+    let galley = ui
+        .fonts(|fonts| fonts.layout_no_wrap(label.to_string(), theme::small_font(), theme::MUTED));
+    let size = Vec2::new(galley.size().x + 24.0, 30.0);
+    let (rect, response) = ui.allocate_exact_size(size, Sense::click());
+    let hover = ease_out_cubic(ui.ctx().animate_bool_with_time(
+        response.id.with("chip_hover"),
+        response.hovered(),
+        0.13,
+    ));
+    let active = ease_out_cubic(ui.ctx().animate_bool_with_time(
+        response.id.with("chip_selected"),
+        selected,
+        0.18,
+    ));
+    if response.hovered() {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
+    if ui.is_rect_visible(rect) {
+        let painter = ui.painter();
+        let fill = theme::blend(
+            theme::blend(
+                theme::BG,
+                theme::blend(theme::BG, theme::ACCENT, 0.05),
+                hover,
+            ),
+            theme::blend(theme::BG, theme::ACCENT, 0.12),
+            active,
+        );
+        painter.rect_filled(rect, CornerRadius::same(15), fill);
+        painter.rect_stroke(
+            rect,
+            CornerRadius::same(15),
+            Stroke::new(
+                1.0_f32,
+                theme::blend(
+                    theme::blend(
+                        theme::BORDER,
+                        theme::blend(theme::BORDER, theme::ACCENT, 0.45),
+                        hover,
+                    ),
+                    theme::ACCENT,
+                    active,
+                ),
+            ),
+            StrokeKind::Inside,
+        );
+        painter.text(
+            rect.center(),
+            Align2::CENTER_CENTER,
+            label,
+            theme::small_font(),
+            theme::blend(
+                theme::blend(theme::MUTED, theme::WHITE, hover * 0.25),
+                theme::blend(theme::ACCENT, theme::WHITE, 0.35),
+                active,
+            ),
+        );
+    }
+    response
+}
+
+/// Custom segmented control with a sliding active pill. Returns `true` when the
+/// selection changed.
 pub fn segmented<T: Copy + PartialEq>(ui: &mut Ui, value: &mut T, options: &[(T, &str)]) -> bool {
     let mut changed = false;
     Frame::new()
@@ -720,20 +1045,57 @@ pub fn segmented<T: Copy + PartialEq>(ui: &mut Ui, value: &mut T, options: &[(T,
                     ui.spacing_mut().item_spacing.x = 2.0;
                     let count = options.len().max(1) as f32;
                     let width = ((ui.available_width() - 2.0 * (count - 1.0)) / count).max(24.0);
-                    for (option, label) in options {
+                    let mut rects = Vec::with_capacity(options.len());
+                    let mut responses = Vec::with_capacity(options.len());
+                    for _ in options {
                         let (rect, response) =
                             ui.allocate_exact_size(Vec2::new(width, 26.0), Sense::click());
-                        let active = *value == *option;
+                        rects.push(rect);
+                        responses.push(response);
+                    }
+                    let active_index = options
+                        .iter()
+                        .position(|(option, _)| *option == *value)
+                        .unwrap_or(0) as f32;
+                    let anim = ui.ctx().animate_value_with_time(
+                        responses
+                            .first()
+                            .map(|response| response.id.with("segmented_pill"))
+                            .unwrap_or_else(|| ui.id().with("segmented_pill")),
+                        active_index,
+                        0.18,
+                    );
+                    if let (Some(first), Some(last)) = (rects.first(), rects.last()) {
+                        let step = width + 2.0;
+                        let pill = Rect::from_min_size(
+                            Pos2::new(first.left() + anim * step, first.top()),
+                            Vec2::new(last.right() - first.left(), first.height()),
+                        );
+                        // The last rect spans the pill width; clamp to a single slot.
+                        let pill = Rect::from_min_size(pill.min, Vec2::new(width, first.height()));
+                        if ui.is_rect_visible(pill) {
+                            ui.painter()
+                                .rect_filled(pill, theme::badge_radius(), theme::BORDER);
+                        }
+                    }
+                    for (index, ((option, label), response)) in
+                        options.iter().zip(responses.iter()).enumerate()
+                    {
+                        let distance = (anim - index as f32).abs().min(1.0);
+                        let active_t = 1.0 - distance;
+                        let rect = rects[index];
                         if ui.is_rect_visible(rect) {
                             let painter = ui.painter();
-                            let fill = if active {
-                                theme::BORDER
-                            } else if response.hovered() {
-                                theme::HOVER
-                            } else {
-                                Color32::TRANSPARENT
-                            };
-                            if fill != Color32::TRANSPARENT {
+                            let hover = ui.ctx().animate_bool_with_time(
+                                response.id.with("hover"),
+                                response.hovered(),
+                                0.12,
+                            );
+                            if active_t < 0.99 {
+                                let fill = theme::tint(
+                                    theme::HOVER,
+                                    (200.0 * hover * (1.0 - active_t)) as u8,
+                                );
                                 painter.rect_filled(rect, theme::badge_radius(), fill);
                             }
                             painter.text(
@@ -741,10 +1103,13 @@ pub fn segmented<T: Copy + PartialEq>(ui: &mut Ui, value: &mut T, options: &[(T,
                                 Align2::CENTER_CENTER,
                                 *label,
                                 theme::body_font(),
-                                if active { theme::WHITE } else { theme::MUTED },
+                                theme::blend(theme::MUTED, theme::WHITE, active_t.max(hover * 0.5)),
                             );
                         }
-                        if response.clicked() && !active {
+                        if response.hovered() {
+                            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                        }
+                        if response.clicked() && *value != *option {
                             *value = *option;
                             changed = true;
                         }
@@ -762,20 +1127,33 @@ pub fn toggle(ui: &mut Ui, value: &mut bool) -> Response {
         *value = !*value;
         response.mark_changed();
     }
+    if response.hovered() {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
     if ui.is_rect_visible(rect) {
+        let t = ease_out_cubic(ui.ctx().animate_bool_with_time(
+            response.id.with("toggle"),
+            *value,
+            0.18,
+        ));
+        let hover = ease_out_cubic(ui.ctx().animate_bool_with_time(
+            response.id.with("hover"),
+            response.hovered(),
+            0.12,
+        ));
         let painter = ui.painter();
-        let track = if *value {
-            theme::ACCENT
-        } else {
-            Color32::from_rgb(0x3A, 0x41, 0x50)
-        };
+        let track = theme::blend(
+            theme::blend(Color32::from_rgb(0x3A, 0x41, 0x50), theme::ACCENT, t),
+            theme::WHITE,
+            hover * 0.06,
+        );
         painter.rect_filled(rect, CornerRadius::same(9), track);
-        let cx = if *value {
-            rect.right() - 9.5
-        } else {
-            rect.left() + 9.5
-        };
-        painter.circle_filled(Pos2::new(cx, rect.center().y), 6.0, theme::WHITE);
+        let cx = rect.left() + 9.5 + (rect.width() - 19.0) * t;
+        painter.circle_filled(
+            Pos2::new(cx, rect.center().y),
+            6.0 + 0.4 * hover,
+            theme::WHITE,
+        );
     }
     response
 }
@@ -790,18 +1168,43 @@ pub fn checkbox(ui: &mut Ui, value: &mut bool, label: &str) -> bool {
             response.mark_changed();
             changed = true;
         }
+        if response.hovered() {
+            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+        }
         if ui.is_rect_visible(rect) {
+            let t = ease_out_cubic(ui.ctx().animate_bool_with_time(
+                response.id.with("check"),
+                *value,
+                0.16,
+            ));
+            let hover = ui.ctx().animate_bool_with_time(
+                response.id.with("hover"),
+                response.hovered(),
+                0.12,
+            );
             let painter = ui.painter();
-            if *value {
-                painter.rect_filled(rect, theme::badge_radius(), theme::ACCENT);
-                paint_icon(painter, rect.shrink(4.0), Icon::Check, theme::WHITE, 1.8);
-            } else {
-                painter.rect_filled(rect, theme::badge_radius(), theme::CONSOLE);
-                painter.rect_stroke(
-                    rect,
-                    theme::badge_radius(),
-                    Stroke::new(1.0_f32, theme::BORDER),
-                    StrokeKind::Inside,
+            let fill = theme::blend(
+                theme::blend(theme::CONSOLE, theme::ACCENT, t),
+                theme::ACCENT,
+                hover * 0.18,
+            );
+            painter.rect_filled(rect, theme::badge_radius(), fill);
+            painter.rect_stroke(
+                rect,
+                theme::badge_radius(),
+                Stroke::new(
+                    1.0_f32,
+                    theme::blend(theme::BORDER, theme::ACCENT, t.max(hover * 0.5)),
+                ),
+                StrokeKind::Inside,
+            );
+            if t > 0.02 {
+                paint_icon(
+                    painter,
+                    rect.shrink(4.0),
+                    Icon::Check,
+                    theme::tint(theme::WHITE, (255.0 * t) as u8),
+                    1.8,
                 );
             }
         }
@@ -822,8 +1225,13 @@ pub fn checkbox(ui: &mut Ui, value: &mut bool, label: &str) -> bool {
 }
 
 pub fn progress_bar(ui: &mut Ui, fraction: f32, height: f32) {
-    let fraction = fraction.clamp(0.0, 1.0);
-    let (rect, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), height), Sense::hover());
+    let target = fraction.clamp(0.0, 1.0);
+    let (rect, response) =
+        ui.allocate_exact_size(Vec2::new(ui.available_width(), height), Sense::hover());
+    let fraction = ui
+        .ctx()
+        .animate_value_with_time(response.id.with("progress"), target, 0.28)
+        .clamp(0.0, 1.0);
     if ui.is_rect_visible(rect) {
         let painter = ui.painter();
         painter.rect_filled(

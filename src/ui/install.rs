@@ -10,8 +10,8 @@ use crate::ui::editor::display_name;
 use crate::ui::widgets::{self, Icon};
 use crate::ui::{level_color, theme};
 use eframe::egui::{
-    self, Align, Align2, Color32, CornerRadius, Frame, Layout, Margin, RichText, ScrollArea, Sense,
-    Stroke, StrokeKind, TextEdit, Ui, Vec2,
+    self, Align, Color32, CornerRadius, Frame, Layout, Margin, RichText, ScrollArea, Sense, Stroke,
+    StrokeKind, TextEdit, Ui, Vec2,
 };
 
 pub fn show(app: &mut App, ui: &mut Ui) {
@@ -87,43 +87,20 @@ fn import_card(app: &mut App, ui: &mut Ui) {
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 12.0;
                 let busy = app.is_busy();
-                let (btn, response) =
-                    ui.allocate_exact_size(Vec2::new(209.0, 35.0), Sense::click());
-                if ui.is_rect_visible(btn) {
-                    let p = ui.painter();
-                    let fill = if busy {
-                        theme::CARD_ALT
-                    } else if response.hovered() {
-                        theme::blend(theme::ACCENT, theme::WHITE, 0.08)
-                    } else {
-                        theme::ACCENT
-                    };
-                    p.rect_filled(btn, theme::control_radius(), fill);
-                    let text_color = if busy { theme::MUTED } else { theme::BG };
-                    p.text(
-                        egui::pos2(btn.center().x, btn.center().y - 7.0),
-                        Align2::CENTER_CENTER,
-                        "Importer une archive",
-                        theme::semibold(12.0),
-                        text_color,
-                    );
-                    p.text(
-                        egui::pos2(btn.center().x, btn.center().y + 7.0),
-                        Align2::CENTER_CENTER,
-                        ".bcrate / .tar.zst",
-                        theme::small_font(),
-                        text_color,
-                    );
-                }
-                if !busy && response.clicked() {
+                if ui
+                    .add_enabled(
+                        !busy,
+                        theme::accent_button("Importer une archive")
+                            .subtitle(".bcrate / .tar.zst")
+                            .min_size(Vec2::new(209.0, 35.0)),
+                    )
+                    .clicked()
+                {
                     // Always open the file explorer, then import the selection.
                     if let Some(path) = widgets::pick_file(&["bcrate", "zst"]) {
                         app.install.archive_path = path;
                         app.start_inspect();
                     }
-                }
-                if response.hovered() {
-                    ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
                 }
 
                 if !app.install.archive_path.trim().is_empty() {
@@ -274,15 +251,7 @@ fn actions_panel(app: &mut App, ui: &mut Ui, panel_height: f32) {
                     if ui
                         .add_enabled(
                             !busy,
-                            egui::Button::new(
-                                RichText::new("Tout installer")
-                                    .font(theme::semibold(12.0))
-                                    .color(if busy { theme::MUTED } else { theme::BG }),
-                            )
-                            .fill(if busy { theme::CARD_ALT } else { theme::ACCENT })
-                            .stroke(Stroke::NONE)
-                            .corner_radius(theme::control_radius())
-                            .min_size(Vec2::new(0.0, 28.0)),
+                            theme::accent_button("Tout installer").min_size(Vec2::new(0.0, 28.0)),
                         )
                         .clicked()
                     {

@@ -52,32 +52,14 @@ pub fn show(app: &mut App, ui: &mut Ui) {
     let subtitle =
         format!("{profile_name} · {total} {element} · {ready} {ready_word} pour le hors ligne");
     widgets::page_header(ui, "Éditeur de Config", &subtitle, |ui| {
-        let (rect, response) = ui.allocate_exact_size(Vec2::new(162.0, 36.0), Sense::click());
-        if ui.is_rect_visible(rect) {
-            let painter = ui.painter();
-            let fill = if response.hovered() {
-                theme::blend(theme::ACCENT, theme::WHITE, 0.08)
-            } else {
-                theme::ACCENT
-            };
-            painter.rect_filled(rect, theme::control_radius(), fill);
-            let center = rect.center();
-            painter.text(
-                egui::pos2(center.x, center.y - 7.0),
-                Align2::CENTER_CENTER,
-                "+  Ajouter un",
-                theme::semibold(12.5),
-                theme::BG,
-            );
-            painter.text(
-                egui::pos2(center.x, center.y + 7.0),
-                Align2::CENTER_CENTER,
-                "élément",
-                theme::semibold(12.5),
-                theme::BG,
-            );
-        }
-        if response.clicked() {
+        if ui
+            .add(
+                theme::accent_button("+  Ajouter un")
+                    .subtitle("élément")
+                    .min_size(Vec2::new(162.0, 36.0)),
+            )
+            .clicked()
+        {
             app.editor.add_open = true;
         }
     });
@@ -111,30 +93,7 @@ fn filter_pills(ui: &mut Ui, current: &mut ActionFilter) {
     ui.spacing_mut().button_padding = Vec2::new(12.0, 4.0);
     for filter in ActionFilter::ALL {
         let selected = *current == filter;
-        let text = RichText::new(filter.label())
-            .font(theme::small_font())
-            .color(if selected {
-                theme::blend(theme::ACCENT, theme::WHITE, 0.35)
-            } else {
-                theme::MUTED
-            });
-        let button = egui::Button::new(text)
-            .fill(if selected {
-                theme::blend(theme::BG, theme::ACCENT, 0.12)
-            } else {
-                theme::BG
-            })
-            .stroke(Stroke::new(
-                1.0_f32,
-                if selected {
-                    theme::ACCENT
-                } else {
-                    theme::BORDER
-                },
-            ))
-            .corner_radius(CornerRadius::same(15))
-            .min_size(Vec2::new(0.0, 30.0));
-        if ui.add(button).clicked() {
+        if widgets::filter_chip(ui, filter.label(), selected).clicked() {
             *current = filter;
         }
     }
@@ -306,7 +265,7 @@ fn action_row(
     total: usize,
 ) {
     let enabled = action.options().enabled;
-    Frame::new()
+    let row = Frame::new()
         .fill(if is_expanded {
             theme::CARD
         } else {
@@ -430,43 +389,76 @@ fn action_row(
             });
 
             if is_expanded {
-                ui.add_space(8.0);
-                let (line, _) =
-                    ui.allocate_exact_size(Vec2::new(ui.available_width(), 1.0), Sense::hover());
-                ui.painter()
-                    .rect_filled(line, CornerRadius::ZERO, theme::BORDER);
-                ui.add_space(10.0);
+                let expand_t = widgets::ease_out_cubic(ui.ctx().animate_bool_with_time(
+                    ui.id().with(("row_expand", index)),
+                    true,
+                    0.2,
+                ));
+                ui.add_space((1.0 - expand_t) * 6.0);
+                ui.scope(|ui| {
+                    ui.multiply_opacity(expand_t);
+                    ui.add_space(8.0);
+                    let (line, _) = ui
+                        .allocate_exact_size(Vec2::new(ui.available_width(), 1.0), Sense::hover());
+                    ui.painter()
+                        .rect_filled(line, CornerRadius::ZERO, theme::BORDER);
+                    ui.add_space(10.0);
 
-                common_options(ui, action);
-                ui.add_space(8.0);
-                action_fields(ui, index, action);
-                ui.add_space(10.0);
+                    common_options(ui, action);
+                    ui.add_space(8.0);
+                    action_fields(ui, index, action);
+                    ui.add_space(10.0);
 
-                ui.horizontal(|ui| {
-                    ui.spacing_mut().item_spacing.x = 6.0;
-                    if ui
-                        .add_enabled(index > 0, theme::secondary_button("↑  Monter"))
-                        .clicked()
-                    {
-                        ops.push((index, RowOp::Up));
-                    }
-                    if ui
-                        .add_enabled(index + 1 < total, theme::secondary_button("↓  Descendre"))
-                        .clicked()
-                    {
-                        ops.push((index, RowOp::Down));
-                    }
-                    if ui.add(theme::secondary_button("Dupliquer")).clicked() {
-                        ops.push((index, RowOp::Duplicate));
-                    }
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        if ui.add(theme::danger_button("Retirer l'élément")).clicked() {
-                            *remove = Some(index);
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 6.0;
+                        if ui
+                            .add_enabled(index > 0, theme::secondary_button("↑  Monter"))
+                            .clicked()
+                        {
+                            ops.push((index, RowOp::Up));
                         }
+                        if ui
+                            .add_enabled(index + 1 < total, theme::secondary_button("↓  Descendre"))
+                            .clicked()
+                        {
+                            ops.push((index, RowOp::Down));
+                        }
+                        if ui.add(theme::secondary_button("Dupliquer")).clicked() {
+                            ops.push((index, RowOp::Duplicate));
+                        }
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            if ui.add(theme::danger_button("Retirer l'élément")).clicked() {
+                                *remove = Some(index);
+                            }
+                        });
                     });
                 });
             }
         });
+    let hover = ui.ctx().animate_bool_with_time(
+        row.response.id.with("row_hover"),
+        ui.rect_contains_pointer(row.response.rect),
+        0.12,
+    );
+    if hover > 0.01 {
+        ui.painter().rect_stroke(
+            row.response.rect,
+            theme::card_radius(),
+            Stroke::new(
+                1.0_f32,
+                theme::blend(
+                    if is_expanded {
+                        theme::blend(theme::BORDER, theme::ACCENT, 0.4)
+                    } else {
+                        theme::BORDER
+                    },
+                    theme::ACCENT,
+                    widgets::ease_out_cubic(hover) * 0.45,
+                ),
+            ),
+            StrokeKind::Inside,
+        );
+    }
 }
 
 fn action_icon(action: &Action) -> Icon {

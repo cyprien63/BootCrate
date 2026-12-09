@@ -204,12 +204,14 @@ pub fn apply(ctx: &egui::Context) {
     visuals.widgets.hovered.bg_stroke = Stroke::new(1.0_f32, blend(BORDER, ACCENT, 0.45));
     visuals.widgets.hovered.fg_stroke.color = WHITE;
     visuals.widgets.hovered.corner_radius = control_radius();
+    visuals.widgets.hovered.expansion = 1.0;
 
     visuals.widgets.active.bg_fill = Color32::from_rgb(0x2A, 0x30, 0x3B);
     visuals.widgets.active.weak_bg_fill = Color32::from_rgb(0x2A, 0x30, 0x3B);
     visuals.widgets.active.bg_stroke = Stroke::new(1.0_f32, ACCENT);
     visuals.widgets.active.fg_stroke.color = WHITE;
     visuals.widgets.active.corner_radius = control_radius();
+    visuals.widgets.active.expansion = 0.5;
 
     visuals.widgets.open.bg_fill = HOVER;
     visuals.widgets.open.weak_bg_fill = HOVER;
@@ -226,7 +228,7 @@ pub fn apply(ctx: &egui::Context) {
     style.spacing.scroll.bar_width = 8.0;
     style.spacing.slider_width = 220.0;
     style.spacing.menu_margin = egui::Margin::same(6);
-    style.animation_time = 0.12;
+    style.animation_time = 0.16;
     style.text_styles.insert(TextStyle::Heading, title_font());
     style.text_styles.insert(TextStyle::Body, body_font());
     style.text_styles.insert(TextStyle::Monospace, mono_font());
@@ -235,35 +237,14 @@ pub fn apply(ctx: &egui::Context) {
     ctx.set_style(style);
 }
 
-pub fn accent_button(text: impl Into<String>) -> egui::Button<'static> {
-    egui::Button::new(
-        egui::RichText::new(text.into())
-            .font(semibold(14.0))
-            .color(BG),
-    )
-    .fill(ACCENT)
-    .stroke(Stroke::NONE)
-    .corner_radius(control_radius())
+pub fn accent_button(text: impl Into<String>) -> crate::ui::widgets::AppButton {
+    crate::ui::widgets::AppButton::accent(text)
 }
 
-pub fn secondary_button(text: impl Into<String>) -> egui::Button<'static> {
-    egui::Button::new(
-        egui::RichText::new(text.into())
-            .font(body_font())
-            .color(TEXT),
-    )
-    .fill(CARD_ALT)
-    .stroke(Stroke::new(1.0_f32, BORDER))
-    .corner_radius(control_radius())
+pub fn secondary_button(text: impl Into<String>) -> crate::ui::widgets::AppButton {
+    crate::ui::widgets::AppButton::secondary(text)
 }
 
-pub fn danger_button(text: impl Into<String>) -> egui::Button<'static> {
-    egui::Button::new(
-        egui::RichText::new(text.into())
-            .font(body_font())
-            .color(ERROR),
-    )
-    .fill(tint(ERROR, 22))
-    .stroke(Stroke::new(1.0_f32, tint(ERROR, 90)))
-    .corner_radius(control_radius())
+pub fn danger_button(text: impl Into<String>) -> crate::ui::widgets::AppButton {
+    crate::ui::widgets::AppButton::danger(text)
 }
