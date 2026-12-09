@@ -5,6 +5,7 @@ mod editor;
 mod export;
 mod github;
 mod install;
+mod onboarding;
 mod system;
 pub mod theme;
 pub mod widgets;
@@ -21,6 +22,11 @@ use eframe::egui::{
 use std::time::{Duration, Instant};
 
 pub fn show(app: &mut App, ctx: &egui::Context) {
+    if !app.has_profiles() {
+        onboarding::show(app, ctx);
+        return;
+    }
+
     if let Some(toast) = &app.toast {
         if toast.at.elapsed() > Duration::from_secs(8) {
             app.toast = None;
@@ -260,17 +266,13 @@ fn profile_selector(app: &mut App, ui: &mut Ui, rect: Rect) {
     );
 
     if create {
-        let mut profile =
-            crate::model::Profile::new(format!("Profil {}", app.store.profiles.len() + 1));
-        profile.os = if cfg!(windows) {
+        let name = format!("Profil {}", app.store.profiles.len() + 1);
+        let os = if cfg!(windows) {
             OsTarget::Windows
         } else {
             OsTarget::Linux
         };
-        app.store.profiles.push(profile);
-        let last = app.store.profiles.len() - 1;
-        app.select_profile(last);
-        app.dirty = true;
+        app.create_profile(name, os);
     }
     if duplicate {
         let mut copy = app.current_profile().clone();
@@ -283,10 +285,14 @@ fn profile_selector(app: &mut App, ui: &mut Ui, rect: Rect) {
         app.select_profile(last);
         app.dirty = true;
     }
-    if delete {
+    if delete && !app.store.profiles.is_empty() {
         app.store.profiles.remove(app.selected);
-        app.selected = app.selected.min(app.store.profiles.len() - 1);
+        app.selected = app.selected.min(app.store.profiles.len().saturating_sub(1));
         app.dirty = true;
+        if app.store.profiles.is_empty() {
+            app.tab = Tab::Editor;
+            app.editor.expanded = None;
+        }
     }
     if chosen != app.selected {
         app.select_profile(chosen);

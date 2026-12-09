@@ -105,6 +105,23 @@ run.bat
 Both scripts use the existing release binary when present, otherwise they build
 it with Cargo first. `./run.sh --rebuild` forces a fresh release build.
 
+### First launch
+
+A fresh install starts with **zero profiles** and opens a short tutorial that
+explains the workflow. The final step creates the first profile, which is saved
+immediately. Existing profiles are never overwritten by the tutorial.
+
+To return to a completely fresh state (profiles, settings, download cache and
+generated wallpapers removed), close BootCrate and run:
+
+```bash
+./clean.sh          # asks for confirmation
+./clean.sh --yes    # no prompt
+./clean.sh --build  # also removes target/, dist/ and packaging output
+```
+
+The next launch shows the tutorial again with no profile selected.
+
 ### Build manually
 
 ```bash
@@ -175,7 +192,9 @@ Profiles are stored in:
 | Linux | `~/.config/BootCrate/` |
 | Windows | `%APPDATA%\BootCrate\` |
 
-`profiles.json` holds the profiles; `settings.toml` holds non-secret UI settings.
+Each profile is stored as its own JSON file in the `profiles/` subdirectory;
+`settings.toml` holds non-secret UI settings. Legacy `profiles.json` files are
+migrated automatically on load.
 
 ---
 

@@ -4,7 +4,7 @@ use crate::core::archive::{self, ExportRequest};
 use crate::core::events::{Bus, BusEvent, LogLevel};
 use crate::core::util::format_bytes;
 use crate::github::GithubConfig;
-use crate::model::{ActionKind, Manifest, Profile};
+use crate::model::{ActionKind, Manifest, OsTarget, Profile};
 use crate::store::{self, StoreFile};
 use crate::ui;
 use eframe::egui;
@@ -213,6 +213,28 @@ pub struct EditorUi {
     pub add_open: bool,
 }
 
+/// First-run tutorial state. It is only shown while no profile exists, which
+/// also makes it reappear after a full reset (`./clean.sh`).
+pub struct OnboardingUi {
+    pub step: usize,
+    pub name: String,
+    pub os: OsTarget,
+}
+
+impl Default for OnboardingUi {
+    fn default() -> Self {
+        Self {
+            step: 0,
+            name: "Mon premier profil".to_string(),
+            os: if cfg!(windows) {
+                OsTarget::Windows
+            } else {
+                OsTarget::Linux
+            },
+        }
+    }
+}
+
 pub struct App {
     pub store: StoreFile,
     pub selected: usize,
@@ -228,6 +250,11 @@ pub struct App {
     pub install: InstallUi,
     pub github: GithubUi,
     pub editor: EditorUi,
+    pub onboarding: OnboardingUi,
+    /// Used only so `current_profile` can never panic while the profile list is
+    /// empty (first run). Pages are replaced by the onboarding screen in that
+    /// case, so this value is never displayed.
+    placeholder_profile: Profile,
 }
 
 impl App {
@@ -250,11 +277,15 @@ impl App {
             }
         };
         let selected = 0usize;
-        let profile = &store.profiles[selected];
+        let export_name = store
+            .profiles
+            .first()
+            .map(default_export_name)
+            .unwrap_or_else(|| "bootcrate.bcrate.tar.zst".to_string());
         let settings = &store.settings;
         let export = ExportUi {
             output_dir: settings.last_export_dir.clone(),
-            file_name: default_export_name(profile),
+            file_name: export_name,
             offline: true,
             encrypt: false,
             password: String::new(),
@@ -310,11 +341,42 @@ impl App {
                 expanded: None,
                 add_open: false,
             },
+            onboarding: OnboardingUi::default(),
+            placeholder_profile: Profile::new("Aucun profil"),
         }
     }
 
+    pub fn has_profiles(&self) -> bool {
+        !self.store.profiles.is_empty()
+    }
+
     pub fn current_profile(&self) -> &Profile {
-        &self.store.profiles[self.selected.min(self.store.profiles.len() - 1)]
+        self.store
+            .profiles
+            .get(self.selected)
+            .unwrap_or(&self.placeholder_profile)
+    }
+
+    /// Create a profile, select it and persist immediately. Used by the
+    /// first-run tutorial and by the sidebar "Nouveau profil" action.
+    pub fn create_profile(&mut self, name: impl Into<String>, os: OsTarget) {
+        let name = name.into();
+        let name = name.trim();
+        let name = if name.is_empty() { "Mon profil" } else { name };
+        let mut profile = Profile::new(name);
+        profile.os = os;
+        self.store.profiles.push(profile);
+        self.selected = self.store.profiles.len() - 1;
+        self.export.file_name = self
+            .store
+            .profiles
+            .last()
+            .map(default_export_name)
+            .unwrap_or_else(|| "bootcrate.bcrate.tar.zst".to_string());
+        self.editor.expanded = None;
+        self.tab = Tab::Editor;
+        self.dirty = true;
+        self.save_store();
     }
 
     pub fn select_profile(&mut self, index: usize) {

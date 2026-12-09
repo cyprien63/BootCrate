@@ -76,14 +76,17 @@ fn default_store_schema() -> u32 {
 
 impl Default for StoreFile {
     fn default() -> Self {
+        // A fresh install starts with no profile at all: the first-run
+        // tutorial guides the user through creating their own profile.
         Self {
             schema: STORE_SCHEMA,
-            profiles: vec![default_profile()],
+            profiles: Vec::new(),
             settings: AppSettings::default(),
         }
     }
 }
 
+#[allow(dead_code)]
 pub fn default_profile() -> Profile {
     let mut profile = Profile::new("Mon Setup Dev Windows");
     profile.description =
@@ -178,9 +181,6 @@ fn load_from(base_dir: &Path) -> Result<StoreFile> {
         }
     }
 
-    if store.profiles.is_empty() {
-        store.profiles.push(default_profile());
-    }
     if store.schema == 0 {
         store.schema = STORE_SCHEMA;
     }
@@ -266,10 +266,18 @@ mod tests {
     use super::*;
 
     #[test]
-    fn default_store_has_profile() {
+    fn default_store_starts_without_profile() {
         let store = StoreFile::default();
-        assert_eq!(store.profiles.len(), 1);
-        assert!(!store.profiles[0].actions.is_empty());
+        assert!(store.profiles.is_empty());
+        assert!(!default_profile().actions.is_empty());
+    }
+
+    #[test]
+    fn empty_store_stays_empty_after_reload() {
+        let tmp = tempfile::tempdir().unwrap();
+        save_to(&StoreFile::default(), tmp.path()).unwrap();
+        let loaded = load_from(tmp.path()).unwrap();
+        assert!(loaded.profiles.is_empty());
     }
 
     #[test]
@@ -284,7 +292,10 @@ mod tests {
     #[test]
     fn saves_and_loads_each_profile_separately() {
         let tmp = tempfile::tempdir().unwrap();
-        let mut store = StoreFile::default();
+        let mut store = StoreFile {
+            profiles: vec![default_profile()],
+            ..StoreFile::default()
+        };
         store.profiles.push(Profile::new("Serveur Linux"));
 
         save_to(&store, tmp.path()).unwrap();
@@ -308,7 +319,10 @@ mod tests {
     #[test]
     fn migrates_legacy_profiles_json() {
         let tmp = tempfile::tempdir().unwrap();
-        let legacy = StoreFile::default();
+        let legacy = StoreFile {
+            profiles: vec![default_profile()],
+            ..StoreFile::default()
+        };
         std::fs::write(
             tmp.path().join("profiles.json"),
             serde_json::to_vec_pretty(&legacy).unwrap(),

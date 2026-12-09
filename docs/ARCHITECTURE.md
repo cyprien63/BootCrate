@@ -14,7 +14,7 @@ BootCrate/
 │  ├─ main.rs              native window, PNG icon, eframe bootstrap
 │  ├─ app.rs               application state, background jobs, event pump
 │  ├─ model.rs             on-disk contract: profiles, actions, manifest
-│  ├─ store.rs             profiles.json + settings.toml persistence
+│  ├─ store.rs             per-profile JSON + settings.toml persistence
 │  ├─ core/
 │  │  ├─ mod.rs
 │  │  ├─ archive.rs        .bcrate export / inspect / extraction
@@ -33,6 +33,7 @@ BootCrate/
 │  ├─ github/release.rs    latest release asset resolution
 │  └─ ui/
 │     ├─ mod.rs            window layout, header, tab bar, live logs
+│     ├─ onboarding.rs     first-run tutorial and first profile creation
 │     ├─ theme.rs          dark theme palette and widget styles
 │     ├─ widgets.rs        cards, badges, reusable editors
 │     ├─ editor.rs         profile and action editor
@@ -46,6 +47,7 @@ BootCrate/
 │  └─ windows/             portable folder + MSI packaging
 ├─ scripts/                icon generation
 ├─ run.sh / run.bat        launch without a manual build step
+├─ clean.sh                reset profiles/settings/cache (optional --build)
 └─ compil.sh / compil.bat  produce distributable artifacts
 ```
 
@@ -70,7 +72,9 @@ bundled files stay readable for the whole session.
 ## Profile model
 
 A `Profile` is a JSON document containing metadata and an ordered `Vec<Action>`.
-Ten action kinds are supported:
+A fresh store has no profile at all; `src/ui/onboarding.rs` creates the first one
+through `App::create_profile`, which saves it immediately. Ten action kinds are
+supported:
 
 | `kind`       | Platform | Behaviour |
 |--------------|----------|-----------|
