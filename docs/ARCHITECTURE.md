@@ -23,6 +23,7 @@ BootCrate/
 │  │  ├─ download.rs       reqwest streaming downloads, bounded concurrency
 │  │  ├─ events.rs         Bus: logs, progress, action and job events
 │  │  ├─ exec.rs           CommandSpec, live stdout/stderr, UAC / pkexec / sudo
+│  │  ├─ scan.rs           machine inspection → checklist → profile actions
 │  │  └─ util.rs           paths, hashes, which, safe_join, file manager
 │  ├─ platforms/
 │  │  ├─ mod.rs            platform dispatch
@@ -37,6 +38,7 @@ BootCrate/
 │     ├─ theme.rs          dark theme palette and widget styles
 │     ├─ widgets.rs        cards, badges, reusable editors
 │     ├─ editor.rs         profile and action editor
+│     ├─ scan.rs           "Scanner ce PC" checklist window
 │     ├─ export.rs         online / offline export controls
 │     ├─ install.rs        archive loading and action execution
 │     └─ github.rs         GitHub connection and sync controls
@@ -65,9 +67,9 @@ UI thread ──start_job()──▶ std::thread ──Bus──▶ mpsc channel
 ```
 
 `BusEvent` carries log lines, progress updates, per-action state changes,
-inspection results, export results and pulled profiles. The `TempDir` produced
-by inspection is moved through `BusEvent::Inspected` and kept in `InstallUi`, so
-bundled files stay readable for the whole session.
+inspection results, export results, pulled profiles and scan reports. The
+`TempDir` produced by inspection is moved through `BusEvent::Inspected` and kept
+in `InstallUi`, so bundled files stay readable for the whole session.
 
 ## Profile model
 
@@ -119,6 +121,40 @@ A `wallpaper` action has a `mode` field (`image`, `solid` or `gradient`, default
 `gradient_angle`. Both colour modes render a local 1920 × 1080 PNG at install
 time, so they need no bundled asset and work in offline archives.
 
+## Machine scan (`Scanner ce PC`)
+
+`core/scan.rs` inspects the machine and returns a `ScanReport` that the UI can
+render as a checklist. It never mutates the profile. Detection is best-effort
+per source, so a missing tool only removes that source from the report:
+
+| Category | Sources |
+|----------|---------|
+| software | `apt-mark showmanual` + `dpkg-query` versions, `winget export`, `npm ls -g`, `cargo install --list`, `pip list --user`, `flatpak list`, `snap list`, AppImages and Linux installers (`.deb`/`.rpm`); on Windows, `.exe`/`.msi` |
+| wallpapers | current GNOME / KDE / XFCE background, wallpaper folders, root of `Images`/`Pictures` |
+| theme | `gsettings` GTK/icon/cursor/colour-scheme, or KDE `kreadconfig` |
+| config | curated dotfiles (shell, git, editors, terminals, Waybar, i3/sway/Hyprland); no SSH keys or secrets |
+
+`App::start_scan` runs the scan on a job thread and sends
+`BusEvent::Scanned { report }`. The result opens `ui/scan.rs`, which keeps the
+per-item checkboxes, section tabs, filter and rescan button. Applying the
+selection calls `core::scan::build_actions`, which groups `apt` and `npm` into a
+single action, emits one `winget` action per package, uses `Command` actions for
+`cargo install` and `pip install --user` (so the original manager is replayed),
+generates install scripts for Flatpak and Snap, and creates
+`appimage`/`installer`/`wallpaper`/`file_copy`/`theme` actions. Existing
+packages, script bodies, local paths and themes are deduplicated, and local
+sources stay `local`, so the offline exporter copies them into `packages/` or
+`assets/` as usual.
+
+`reconcile_origins` resolves the binaries exposed by npm/cargo/pip packages,
+checks `which` and asks `dpkg -S` which apt package owns the resolved path. When
+a selected apt package is only an older copy of a tool managed by
+npm/cargo/pip, it is deselected and the reason is added to `ScanReport::notes`.
+
+Base snaps (`core*`, `*-core2x`, `wine-platform-*`, GNOME/KDE/Mesa runtimes) and
+obvious base system packages are deselected by default to keep the checklist
+focused on user applications.
+
 ## Archive format (`.bcrate`)
 
 ```text
@@ -134,6 +170,9 @@ time, so they need no bundled asset and work in offline archives.
 ```
 
 * Compression: `zstd` level 1–19 (default 10).
+* Streaming progress: a counting writer exposes the real compressed size while
+  a progress reader reports bytes read per file (throttled to ~120 ms). The UI
+  displays the percentage, `lu / total`, compressed size and current file.
 * Encryption (optional): the zstd stream is split into 1 MiB plaintext chunks.
   Each chunk is sealed with `ChaCha20-Poly1305`, a per-chunk nonce derived from a
   random base nonce and the chunk counter, and the fixed AAD `BootCrate/v1`.

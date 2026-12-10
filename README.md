@@ -33,6 +33,28 @@ No Electron, no WebView, no JavaScript: a fast native interface powered by
 * Dotfiles and configuration files copied to their destination.
 * Arbitrary post-install commands, with optional elevation.
 
+### Scan this PC
+
+The editor header has a **Scanner ce PC** button. It inspects the running
+machine in a background job and opens a checklist with four tabs:
+
+* **Logiciels** — manual `apt` packages, `winget`, global `npm`, `cargo
+  install --list`, user `pip`, Flatpak, Snap, AppImages and platform installers
+  found in the usual download folders. When a tool is provided by several
+  managers, the language manager (`npm`/`cargo`/`pip`) wins over an `apt`
+  package that only ships an older copy: OpenCode installed with
+  `npm install -g` is restored with `npm install -g`, never with `sudo apt`.
+* **Fonds d'écran** — the current wallpaper plus images from wallpaper folders.
+* **Thème** — GTK/icon/cursor themes and dark mode (GNOME) or the KDE colour
+  scheme.
+* **Config** — common dotfiles (shell, git, editors, terminal, window managers).
+
+Select what to keep, then **Ajouter N élément(s)**. BootCrate converts the
+selection into real profile actions, skips packages and files already present,
+and reports how many items were skipped. Local files keep their `local` source,
+so the next **offline export** copies wallpapers, AppImages, installers and
+dotfiles into the `.bcrate` archive.
+
 ### True offline mode
 
 Export the profile in **offline mode** and BootCrate downloads every installer,
@@ -62,6 +84,9 @@ repositories.
 ### Native archive format
 
 * `tar` + `zstd` compression (level 1–19).
+* Real-time compression progress: files read, total and compressed bytes,
+  current file and percentage are streamed to the UI while the archive is
+  written.
 * Optional password encryption: **ChaCha20-Poly1305** + **Argon2id**
   (64 MiB, 3 passes, per-chunk AEAD).
 * Automatic download of remote resources with progress and SHA-256 inventory.
@@ -176,7 +201,8 @@ release tagged `v<version>-build.<run_number>`.
 
 1. **Éditeur** — create a profile, choose the target OS and add actions.
    Each action has a source (local file, direct URL, latest GitHub release or
-   bundled file), optional elevation and a free-form note.
+   bundled file), optional elevation and a free-form note. The **Scanner ce PC**
+   button can also detect installed packages, wallpapers, theme and dotfiles.
 2. **Export / Hors ligne** — pick an output directory, a file name, compression
    level and optional password. Enable *Hors ligne* to bundle every resource.
 3. **Installation** — load a `.bcrate` archive (or drag and drop it on the

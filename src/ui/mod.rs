@@ -6,12 +6,14 @@ mod export;
 mod github;
 mod install;
 mod onboarding;
+mod scan;
 mod system;
 pub mod theme;
 pub mod widgets;
 
 use crate::app::{human_duration, App, Tab};
 use crate::core::events::LogLevel;
+use crate::core::util::format_bytes;
 use crate::model::OsTarget;
 use crate::ui::theme::*;
 use crate::ui::widgets::Icon;
@@ -72,6 +74,7 @@ pub fn show(app: &mut App, ctx: &egui::Context) {
         });
 
     toast(app, ctx);
+    scan::modal(app, ctx);
 }
 
 // ---------------------------------------------------------------------------
@@ -376,7 +379,13 @@ fn os_selector(app: &mut App, ui: &mut Ui, rect: Rect) {
 fn job_indicator(app: &mut App, ui: &mut Ui, label: String, started: Instant) {
     let elapsed = human_duration(started.elapsed());
     let width = ui.available_width();
-    let (rect, _) = ui.allocate_exact_size(Vec2::new(width, 34.0), Sense::hover());
+    let progress = app.progress.clone();
+    let detailed = progress
+        .as_ref()
+        .filter(|p| p.bytes_total > 0 || p.total > 0)
+        .cloned();
+    let height = if detailed.is_some() { 78.0 } else { 34.0 };
+    let (rect, _) = ui.allocate_exact_size(Vec2::new(width, height), Sense::hover());
     if ui.is_rect_visible(rect) {
         let painter = ui.painter();
         painter.rect_filled(rect, control_radius(), CARD);
@@ -387,36 +396,101 @@ fn job_indicator(app: &mut App, ui: &mut Ui, label: String, started: Instant) {
             StrokeKind::Inside,
         );
         painter.text(
-            Pos2::new(rect.left() + 32.0, rect.center().y),
+            Pos2::new(rect.left() + 32.0, rect.top() + 17.0),
             Align2::LEFT_CENTER,
-            widgets::truncate(&label, 22),
+            widgets::truncate(&label, 20),
             small_font(),
             TEXT,
         );
         painter.text(
-            Pos2::new(rect.right() - 10.0, rect.center().y),
+            Pos2::new(rect.right() - 10.0, rect.top() + 17.0),
             Align2::RIGHT_CENTER,
             elapsed,
             mono(10.0),
             MUTED,
         );
+
+        if let Some(progress) = &detailed {
+            let fraction = if progress.bytes_total > 0 {
+                progress.bytes_done as f32 / progress.bytes_total as f32
+            } else {
+                progress.done as f32 / progress.total.max(1) as f32
+            }
+            .clamp(0.0, 1.0);
+            let percent = (fraction * 100.0).round() as u32;
+
+            let track = Rect::from_min_max(
+                Pos2::new(rect.left() + 10.0, rect.top() + 31.0),
+                Pos2::new(rect.right() - 42.0, rect.top() + 37.0),
+            );
+            painter.rect_filled(track, CornerRadius::same(3), theme::BORDER);
+            if fraction > 0.0 {
+                let filled = Rect::from_min_max(
+                    track.left_top(),
+                    Pos2::new(track.left() + track.width() * fraction, track.bottom()),
+                );
+                painter.rect_filled(filled, CornerRadius::same(3), ACCENT);
+            }
+            painter.text(
+                Pos2::new(rect.right() - 10.0, track.center().y),
+                Align2::RIGHT_CENTER,
+                format!("{percent} %"),
+                mono(10.0),
+                theme::blend(MUTED, ACCENT, fraction),
+            );
+
+            let mut detail = String::new();
+            if progress.bytes_total > 0 {
+                detail.push_str(&format!(
+                    "{} / {}",
+                    format_bytes(progress.bytes_done),
+                    format_bytes(progress.bytes_total)
+                ));
+            } else {
+                detail.push_str(&format!("{} / {}", progress.done, progress.total));
+            }
+            if progress.output_bytes > 0 {
+                detail.push_str(&format!(
+                    " · compressé {}",
+                    format_bytes(progress.output_bytes)
+                ));
+            }
+            painter.text(
+                Pos2::new(rect.left() + 10.0, rect.top() + 48.0),
+                Align2::LEFT_CENTER,
+                widgets::truncate(&detail, 34),
+                mono(10.0),
+                MUTED,
+            );
+            if let Some(file) = progress.file.as_deref().filter(|file| !file.is_empty()) {
+                painter.text(
+                    Pos2::new(rect.left() + 10.0, rect.top() + 64.0),
+                    Align2::LEFT_CENTER,
+                    widgets::truncate(file, 36),
+                    mono(9.0),
+                    theme::blend(MUTED, TEXT, 0.35),
+                );
+            }
+        }
     }
     let spinner = Rect::from_center_size(
-        Pos2::new(rect.left() + 18.0, rect.center().y),
+        Pos2::new(rect.left() + 18.0, rect.top() + 17.0),
         Vec2::splat(14.0),
     );
     ui.put(spinner, egui::Spinner::new().size(12.0));
     if app.job.is_some() {
-        // Thin indeterminate bar sliding along the bottom of the card.
-        let phase = (ui.input(|input| input.time) as f32 * 0.8) % 1.0;
-        let bar_w = rect.width() * 0.38;
-        let x = rect.left() - bar_w + (rect.width() + bar_w) * phase;
-        let bar = Rect::from_min_size(Pos2::new(x, rect.bottom() - 2.0), Vec2::new(bar_w, 2.0));
-        ui.painter().with_clip_rect(rect).rect_filled(
-            bar,
-            CornerRadius::same(1),
-            theme::tint(ACCENT, 190),
-        );
+        if detailed.is_none() {
+            // Thin indeterminate bar sliding along the bottom of the card.
+            let phase = (ui.input(|input| input.time) as f32 * 0.8) % 1.0;
+            let bar_w = rect.width() * 0.38;
+            let x = rect.left() - bar_w + (rect.width() + bar_w) * phase;
+            let bar = Rect::from_min_size(Pos2::new(x, rect.bottom() - 2.0), Vec2::new(bar_w, 2.0));
+            ui.painter().with_clip_rect(rect).rect_filled(
+                bar,
+                CornerRadius::same(1),
+                theme::tint(ACCENT, 190),
+            );
+        }
         ui.ctx().request_repaint_after(Duration::from_millis(33));
     }
 }

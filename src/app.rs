@@ -2,6 +2,7 @@
 
 use crate::core::archive::{self, ExportRequest};
 use crate::core::events::{Bus, BusEvent, LogLevel};
+use crate::core::scan::{ScanReport, ScanSection};
 use crate::core::util::format_bytes;
 use crate::github::GithubConfig;
 use crate::model::{ActionKind, Manifest, OsTarget, Profile};
@@ -133,6 +134,11 @@ pub struct ProgressUi {
     pub label: String,
     pub done: u64,
     pub total: u64,
+    pub bytes_done: u64,
+    pub bytes_total: u64,
+    pub output_bytes: u64,
+    pub file: Option<String>,
+    pub updated: Option<Instant>,
 }
 
 #[derive(Clone, Debug)]
@@ -213,6 +219,25 @@ pub struct EditorUi {
     pub add_open: bool,
 }
 
+/// State of the "Scanner ce PC" window.
+pub struct ScanUi {
+    pub open: bool,
+    pub section: ScanSection,
+    pub search: String,
+    pub report: Option<ScanReport>,
+}
+
+impl Default for ScanUi {
+    fn default() -> Self {
+        Self {
+            open: false,
+            section: ScanSection::Software,
+            search: String::new(),
+            report: None,
+        }
+    }
+}
+
 /// First-run tutorial state. It is only shown while no profile exists, which
 /// also makes it reappear after a full reset (`./clean.sh`).
 pub struct OnboardingUi {
@@ -250,6 +275,7 @@ pub struct App {
     pub install: InstallUi,
     pub github: GithubUi,
     pub editor: EditorUi,
+    pub scan: ScanUi,
     pub onboarding: OnboardingUi,
     /// Used only so `current_profile` can never panic while the profile list is
     /// empty (first run). Pages are replaced by the onboarding screen in that
@@ -341,6 +367,7 @@ impl App {
                 expanded: None,
                 add_open: false,
             },
+            scan: ScanUi::default(),
             onboarding: OnboardingUi::default(),
             placeholder_profile: Profile::new("Aucun profil"),
         }
@@ -458,12 +485,21 @@ impl App {
                     label,
                     done,
                     total,
+                    bytes_done,
+                    bytes_total,
+                    output_bytes,
+                    file,
                 } => {
                     self.progress = Some(ProgressUi {
                         source,
                         label,
                         done,
                         total,
+                        bytes_done,
+                        bytes_total,
+                        output_bytes,
+                        file,
+                        updated: Some(Instant::now()),
                     });
                 }
                 BusEvent::ActionState {
@@ -504,6 +540,12 @@ impl App {
                 }
                 BusEvent::PulledProfile { profile } => {
                     pulled_profile = Some(*profile);
+                }
+                BusEvent::Scanned { report } => {
+                    let report = *report;
+                    self.scan.section = report.first_section().unwrap_or(ScanSection::Software);
+                    self.scan.report = Some(report);
+                    self.scan.open = true;
                 }
                 BusEvent::Done {
                     source,
@@ -663,6 +705,87 @@ impl App {
         if let Some(dir) = &self.install.reveal_base {
             let _ = crate::core::util::open_in_file_manager(dir, false);
         }
+    }
+
+    pub fn start_scan(&mut self) {
+        if !self.has_profiles() {
+            return;
+        }
+        if self.is_busy() {
+            self.log(
+                "scan",
+                LogLevel::Warn,
+                "Une tâche est déjà en cours, attendez sa fin avant de scanner.",
+            );
+            return;
+        }
+        self.scan.open = true;
+        self.scan.report = None;
+        let bus = self.bus.clone();
+        if !self.start_job("Scan de cette machine") {
+            return;
+        }
+        std::thread::spawn(move || {
+            let report = crate::core::scan::scan_system(&bus);
+            bus.send(BusEvent::Scanned {
+                report: Box::new(report),
+            });
+            bus.done("scan", true, "Scan terminé.");
+        });
+    }
+
+    pub fn apply_scan_selection(&mut self) {
+        if !self.has_profiles() {
+            return;
+        }
+        let Some(report) = self.scan.report.as_ref() else {
+            return;
+        };
+        let apply = {
+            let profile = &self.store.profiles[self.selected];
+            crate::core::scan::build_actions(report, profile)
+        };
+        if apply.actions.is_empty() {
+            let message = if apply.skipped > 0 {
+                "Tous les éléments sélectionnés sont déjà présents dans ce profil."
+            } else {
+                "Aucun élément sélectionné."
+            };
+            self.toast = Some(Toast {
+                message: message.to_string(),
+                level: LogLevel::Warn,
+                at: Instant::now(),
+            });
+            return;
+        }
+        let added = apply.actions.len();
+        let skipped = apply.skipped;
+        {
+            let profile = &mut self.store.profiles[self.selected];
+            profile.actions.extend(apply.actions);
+            profile.touch();
+        }
+        self.dirty = true;
+        self.editor.expanded = None;
+        self.scan.open = false;
+        self.scan.report = None;
+        self.scan.search.clear();
+        self.save_store();
+        let message = if skipped > 0 {
+            format!("{added} élément(s) ajouté(s) ({skipped} déjà présent(s)).")
+        } else {
+            format!("{added} élément(s) ajouté(s) au profil.")
+        };
+        self.log(
+            "scan",
+            LogLevel::Success,
+            format!("{message} Exportez hors ligne pour copier les fichiers locaux."),
+        );
+        self.toast = Some(Toast {
+            message,
+            level: LogLevel::Success,
+            at: Instant::now(),
+        });
     }
 
     pub fn start_export(&mut self) {

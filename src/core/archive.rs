@@ -18,8 +18,11 @@ use crate::model::{
 };
 use anyhow::{bail, Context, Result};
 use std::collections::HashSet;
-use std::io::{Read, Seek, SeekFrom};
+use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Component, Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
 use tempfile::TempDir;
 
 #[derive(Clone, Debug)]
@@ -56,6 +59,72 @@ pub struct InspectOutcome {
     pub manifest: Manifest,
     pub temp_dir: TempDir,
     pub archive_path: PathBuf,
+}
+
+/// Output writer that keeps an atomic count of the bytes actually flushed.
+struct CountingWriter<W> {
+    inner: W,
+    count: Arc<AtomicU64>,
+}
+
+impl<W> CountingWriter<W> {
+    fn new(inner: W, count: Arc<AtomicU64>) -> Self {
+        Self { inner, count }
+    }
+
+    fn into_inner(self) -> W {
+        self.inner
+    }
+}
+
+impl<W: Write> Write for CountingWriter<W> {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        let written = self.inner.write(buf)?;
+        self.count.fetch_add(written as u64, Ordering::Relaxed);
+        Ok(written)
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        self.inner.flush()
+    }
+}
+
+/// Reader wrapper that reports real byte progress while tar reads a file.
+struct ProgressReader<'a> {
+    inner: &'a mut std::fs::File,
+    read: u64,
+    size: u64,
+    base_bytes: u64,
+    total_bytes: u64,
+    file: String,
+    done_files: u64,
+    total_files: u64,
+    output_bytes: Arc<AtomicU64>,
+    bus: Bus,
+    last_report: Instant,
+}
+
+impl Read for ProgressReader<'_> {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        let n = self.inner.read(buf)?;
+        self.read += n as u64;
+        let now = Instant::now();
+        let finished = n == 0 || self.read >= self.size;
+        if finished || now.duration_since(self.last_report) >= Duration::from_millis(120) {
+            self.last_report = now;
+            self.bus.progress_bytes(
+                "export",
+                "Création de l'archive",
+                self.done_files,
+                self.total_files,
+                self.base_bytes + self.read.min(self.size),
+                self.total_bytes,
+                self.output_bytes.load(Ordering::Relaxed),
+                Some(self.file.clone()),
+            );
+        }
+        Ok(n)
+    }
 }
 
 pub fn export(req: &ExportRequest, bus: &Bus) -> Result<ExportOutcome> {
@@ -107,7 +176,28 @@ pub fn export(req: &ExportRequest, bus: &Bus) -> Result<ExportOutcome> {
 
     let files = walk_files(staging.path())?;
     let total = files.len() as u64 + 1;
-    bus.progress("export", "Création de l'archive", 1, total);
+    let manifest_size = std::fs::metadata(&manifest_path)
+        .map(|meta| meta.len())
+        .unwrap_or(0);
+    let total_bytes = files.iter().fold(manifest_size, |acc, rel| {
+        if rel == Path::new(MANIFEST_FILE) {
+            acc
+        } else {
+            acc + std::fs::metadata(staging.path().join(rel))
+                .map(|meta| meta.len())
+                .unwrap_or(0)
+        }
+    });
+    bus.progress_bytes(
+        "export",
+        "Création de l'archive",
+        0,
+        total,
+        0,
+        total_bytes,
+        0,
+        Some(MANIFEST_FILE.to_string()),
+    );
 
     let partial = output.with_file_name(format!(
         ".{}.part",
@@ -121,7 +211,10 @@ pub fn export(req: &ExportRequest, bus: &Bus) -> Result<ExportOutcome> {
     }
     let file = std::fs::File::create(&partial)
         .with_context(|| format!("création de {}", partial.display()))?;
-    let buffered = std::io::BufWriter::new(file);
+    // Count the raw bytes written to the `.part` file: this is the real
+    // compressed (and optionally encrypted) size shown in the progress card.
+    let output_bytes = Arc::new(AtomicU64::new(0));
+    let buffered = std::io::BufWriter::new(CountingWriter::new(file, output_bytes.clone()));
     let encrypt = EncryptWriter::new(buffered, req.password.as_deref().filter(|p| !p.is_empty()))
         .context("initialisation du conteneur chiffré")?;
     let level = req.compression_level.clamp(1, 19);
@@ -132,29 +225,81 @@ pub fn export(req: &ExportRequest, bus: &Bus) -> Result<ExportOutcome> {
 
     tar.append_path_with_name(&manifest_path, MANIFEST_FILE)
         .context("ajout du manifeste à l'archive")?;
+    let mut bytes_done = manifest_size;
+    bus.progress_bytes(
+        "export",
+        "Création de l'archive",
+        1,
+        total,
+        bytes_done,
+        total_bytes,
+        output_bytes.load(Ordering::Relaxed),
+        Some(MANIFEST_FILE.to_string()),
+    );
 
     for (i, rel) in files.iter().enumerate() {
         if rel == Path::new(MANIFEST_FILE) {
             continue;
         }
         let abs = staging.path().join(rel);
-        tar.append_path_with_name(&abs, rel)
+        let mut input =
+            std::fs::File::open(&abs).with_context(|| format!("ouverture de {}", abs.display()))?;
+        let meta = input
+            .metadata()
+            .with_context(|| format!("lecture des métadonnées de {}", abs.display()))?;
+        let size = meta.len();
+        let mut header = tar::Header::new_gnu();
+        header.set_metadata(&meta);
+        // Deterministic archives do not leak the local user/group ids.
+        header.set_uid(0);
+        header.set_gid(0);
+
+        let mut reader = ProgressReader {
+            inner: &mut input,
+            read: 0,
+            size,
+            base_bytes: bytes_done,
+            total_bytes,
+            file: rel.display().to_string(),
+            done_files: (i + 2) as u64,
+            total_files: total,
+            output_bytes: output_bytes.clone(),
+            bus: bus.clone(),
+            last_report: Instant::now(),
+        };
+        tar.append_data(&mut header, rel, &mut reader)
             .with_context(|| format!("ajout de {} à l'archive", rel.display()))?;
-        bus.progress(
+        bytes_done += size;
+        bus.progress_bytes(
             "export",
-            format!("Compression: {}", rel.display()),
+            "Création de l'archive",
             (i + 2) as u64,
             total,
+            bytes_done,
+            total_bytes,
+            output_bytes.load(Ordering::Relaxed),
+            Some(rel.display().to_string()),
         );
     }
 
+    bus.progress_bytes(
+        "export",
+        "Finalisation de l'archive",
+        total,
+        total,
+        bytes_done,
+        total_bytes,
+        output_bytes.load(Ordering::Relaxed),
+        Some("flush et synchronisation du fichier".to_string()),
+    );
     tar.finish().context("finalisation du tar")?;
     let zstd = tar.into_inner().context("récupération du compresseur")?;
     let encrypt = zstd.finish().context("finalisation de zstd")?;
     let buffered = encrypt.finish().context("finalisation du chiffrement")?;
     let file = buffered
         .into_inner()
-        .context("flush du fichier de sortie")?;
+        .map_err(|error| anyhow::anyhow!("flush du fichier de sortie: {error}"))?;
+    let file = file.into_inner();
     file.sync_all().ok();
     drop(file);
 
@@ -163,6 +308,16 @@ pub fn export(req: &ExportRequest, bus: &Bus) -> Result<ExportOutcome> {
     }
     std::fs::rename(&partial, &output)
         .with_context(|| format!("déplacement de l'archive vers {}", output.display()))?;
+    bus.progress_bytes(
+        "export",
+        "Archive finalisée",
+        total,
+        total,
+        bytes_done,
+        total_bytes,
+        output_bytes.load(Ordering::Relaxed),
+        Some(output.display().to_string()),
+    );
 
     let size = std::fs::metadata(&output)
         .map(|m| m.len())
@@ -592,7 +747,7 @@ pub fn extract_to(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::core::events::Bus;
+    use crate::core::events::{Bus, BusEvent};
     use crate::model::{Action, ActionKind, ActionOptions, FileCopyAction};
 
     fn test_profile(asset: &Path) -> Profile {
@@ -637,6 +792,50 @@ mod tests {
         let bundled = &inspected.manifest.assets[0];
         assert!(inspected.temp_dir.path().join(&bundled.path).is_file());
         assert!(inspect(&outcome.path, Some("bad"), &bus).is_err());
+    }
+
+    #[test]
+    fn export_reports_real_byte_progress() {
+        let dir = tempfile::tempdir().unwrap();
+        let asset = dir.path().join("payload.bin");
+        let size = 2 * 1024 * 1024;
+        std::fs::write(&asset, vec![b'A'; size]).unwrap();
+        let output = dir.path().join("progress.bcrate");
+        let (bus, rx) = Bus::channel();
+        let req = ExportRequest {
+            profile: test_profile(&asset),
+            output_path: output,
+            offline: true,
+            password: None,
+            compression_level: 5,
+        };
+        export(&req, &bus).unwrap();
+
+        let mut last = None;
+        for event in rx.try_iter() {
+            if let BusEvent::Progress {
+                source,
+                bytes_done,
+                bytes_total,
+                output_bytes,
+                file,
+                ..
+            } = event
+            {
+                if source == "export" {
+                    last = Some((bytes_done, bytes_total, output_bytes, file));
+                }
+            }
+        }
+        let (done, total, output_bytes, file) = last.expect("aucun événement de progression");
+        assert!(total as usize >= size, "total={total}");
+        assert_eq!(done, total, "la progression doit atteindre 100 %");
+        assert!(output_bytes > 0, "aucune taille compressée rapportée");
+        assert!(
+            (output_bytes as usize) < size,
+            "un contenu répétitif doit être compressé: {output_bytes} >= {size}"
+        );
+        assert!(file.is_some());
     }
 
     #[test]

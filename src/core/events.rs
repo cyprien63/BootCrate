@@ -5,6 +5,7 @@
 //! every frame, so logs and progress bars stay live without any async runtime
 //! inside the rendering loop.
 
+use crate::core::scan::ScanReport;
 use crate::model::{ActionRunState, Manifest, Profile};
 use std::path::PathBuf;
 use std::sync::mpsc::{self, Receiver, Sender};
@@ -31,6 +32,14 @@ pub enum BusEvent {
         label: String,
         done: u64,
         total: u64,
+        /// Bytes read from the source files so far.
+        bytes_done: u64,
+        /// Total number of bytes to process (0 when unknown).
+        bytes_total: u64,
+        /// Bytes already written to the output (compressed size so far).
+        output_bytes: u64,
+        /// File currently being processed, for the live status line.
+        file: Option<String>,
     },
     ActionState {
         index: usize,
@@ -48,6 +57,9 @@ pub enum BusEvent {
     },
     PulledProfile {
         profile: Box<Profile>,
+    },
+    Scanned {
+        report: Box<ScanReport>,
     },
     Done {
         source: String,
@@ -114,6 +126,35 @@ impl Bus {
             label: label.into(),
             done,
             total,
+            bytes_done: 0,
+            bytes_total: 0,
+            output_bytes: 0,
+            file: None,
+        });
+    }
+
+    /// Progress event with real byte counters, used by the archive engine.
+    #[allow(clippy::too_many_arguments)]
+    pub fn progress_bytes(
+        &self,
+        source: impl Into<String>,
+        label: impl Into<String>,
+        done: u64,
+        total: u64,
+        bytes_done: u64,
+        bytes_total: u64,
+        output_bytes: u64,
+        file: Option<String>,
+    ) {
+        self.send(BusEvent::Progress {
+            source: source.into(),
+            label: label.into(),
+            done,
+            total,
+            bytes_done,
+            bytes_total,
+            output_bytes,
+            file,
         });
     }
 

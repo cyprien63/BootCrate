@@ -62,6 +62,12 @@ pub fn show(app: &mut App, ui: &mut Ui) {
         {
             app.editor.add_open = true;
         }
+        if ui
+            .add(theme::secondary_button("Scanner ce PC").min_size(Vec2::new(132.0, 36.0)))
+            .clicked()
+        {
+            app.start_scan();
+        }
     });
 
     // The mockup places the toolbar 2 px tighter under the page header.
