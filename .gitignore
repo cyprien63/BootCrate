@@ -21,3 +21,6 @@ Thumbs.db
 # Local archives and secrets
 .env
 *.pem
+
+# Session logs (accidentally committed once)
+session-*.md
